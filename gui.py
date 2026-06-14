@@ -1,0 +1,350 @@
+#!/usr/bin/env python
+"""Clipper desktop GUI.
+
+A thin tkinter front-end. The heavy pipeline (faster-whisper + CUDA + ffmpeg)
+is NOT bundled into this exe. On first launch it bootstraps a private runtime in
+%LOCALAPPDATA%\\Clipper using the bundled uv.exe:
+  - provisions Python 3.13
+  - installs faster-whisper + NVIDIA CUDA wheels
+  - fetches a static ffmpeg if none is on PATH
+Subsequent runs just drive that runtime.
+"""
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import threading
+import urllib.request
+import zipfile
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+APP = "Clipper"
+APPDATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), APP)
+RUNTIME = os.path.join(APPDATA, "runtime")
+APPSRC = os.path.join(APPDATA, "app")
+TOOLS = os.path.join(APPDATA, "tools")
+PYEXE = os.path.join(RUNTIME, "Scripts", "python.exe")
+CLIP_PY = os.path.join(APPSRC, "clip.py")
+
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+FFMPEG_ZIP = (
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/"
+    "ffmpeg-master-latest-win64-gpl.zip"
+)
+PIP_PKGS = [
+    "faster-whisper",
+    "nvidia-cublas-cu12",
+    "nvidia-cudnn-cu12",
+    "nvidia-cuda-runtime-cu12",
+]
+
+
+def resource_path(rel: str) -> str:
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, rel)
+
+
+def child_env() -> dict:
+    """Env for child processes, with our ffmpeg dir prepended to PATH."""
+    env = os.environ.copy()
+    if os.path.isdir(TOOLS):
+        env["PATH"] = TOOLS + os.pathsep + env.get("PATH", "")
+    return env
+
+
+def ffmpeg_ready() -> bool:
+    return shutil.which("ffmpeg") is not None or os.path.isfile(
+        os.path.join(TOOLS, "ffmpeg.exe")
+    )
+
+
+def runtime_ready() -> bool:
+    return os.path.isfile(PYEXE) and os.path.isfile(CLIP_PY)
+
+
+# --------------------------------------------------------------------------- #
+# bootstrap (runs in a worker thread; logs via callback)                      #
+# --------------------------------------------------------------------------- #
+def _stream(cmd, log, env=None):
+    log("$ " + " ".join(str(c) for c in cmd))
+    p = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        env=env or os.environ.copy(),
+        creationflags=NO_WINDOW,
+    )
+    for line in p.stdout:
+        log(line.rstrip())
+    p.wait()
+    return p.returncode
+
+
+def _copy_app_source(log):
+    os.makedirs(APPSRC, exist_ok=True)
+    dst_pkg = os.path.join(APPSRC, "clipper")
+    if os.path.isdir(dst_pkg):
+        shutil.rmtree(dst_pkg)
+    shutil.copytree(resource_path("clipper"), dst_pkg)
+    shutil.copy2(resource_path("clip.py"), CLIP_PY)
+    log("app source copied")
+
+
+def _ensure_ffmpeg(log):
+    if ffmpeg_ready():
+        log("ffmpeg: found")
+        return
+    log("ffmpeg: downloading static build (one-time)...")
+    os.makedirs(TOOLS, exist_ok=True)
+    zip_path = os.path.join(TOOLS, "ffmpeg.zip")
+    urllib.request.urlretrieve(FFMPEG_ZIP, zip_path)
+    with zipfile.ZipFile(zip_path) as z:
+        for member in z.namelist():
+            base = os.path.basename(member)
+            if base.lower() in ("ffmpeg.exe", "ffprobe.exe"):
+                with z.open(member) as src, open(
+                    os.path.join(TOOLS, base), "wb"
+                ) as out:
+                    shutil.copyfileobj(src, out)
+    os.remove(zip_path)
+    log("ffmpeg: installed")
+
+
+def bootstrap(uv_path, log):
+    log("=== first-time setup (a few minutes, ~1GB download) ===")
+    os.makedirs(APPDATA, exist_ok=True)
+    _copy_app_source(log)
+
+    if not os.path.isfile(PYEXE):
+        log("creating Python 3.13 runtime via uv...")
+        if _stream([uv_path, "venv", RUNTIME, "--python", "3.13"], log) != 0:
+            raise RuntimeError("uv venv failed")
+
+    log("installing whisper + CUDA wheels (big download)...")
+    if _stream([uv_path, "pip", "install", "--python", PYEXE, *PIP_PKGS], log) != 0:
+        raise RuntimeError("pip install failed")
+
+    _ensure_ffmpeg(log)
+    log("=== setup complete ===")
+
+
+# --------------------------------------------------------------------------- #
+# GUI                                                                          #
+# --------------------------------------------------------------------------- #
+class ClipperGUI:
+    def __init__(self, root):
+        self.root = root
+        self.uv = resource_path(os.path.join("vendor", "uv.exe"))
+        if not os.path.isfile(self.uv):
+            self.uv = shutil.which("uv") or "uv"
+        self.q = queue.Queue()
+        self.busy = False
+        self._build()
+        self.root.after(100, self._pump)
+        self._check_ready()
+
+    def _build(self):
+        self.root.title("Clipper — local Opus Clip")
+        self.root.geometry("760x620")
+        self.root.minsize(680, 540)
+        pad = {"padx": 8, "pady": 4}
+
+        top = ttk.Frame(self.root)
+        top.pack(fill="x", **pad)
+        ttk.Label(top, text="Video file:").grid(row=0, column=0, sticky="w")
+        self.src = tk.StringVar()
+        ttk.Entry(top, textvariable=self.src, width=60).grid(
+            row=0, column=1, sticky="ew", padx=4
+        )
+        ttk.Button(top, text="Browse…", command=self._browse).grid(row=0, column=2)
+        top.columnconfigure(1, weight=1)
+
+        opt = ttk.LabelFrame(self.root, text="Options")
+        opt.pack(fill="x", **pad)
+        ttk.Label(opt, text="Clips:").grid(row=0, column=0, sticky="w", padx=4, pady=4)
+        self.clips = tk.IntVar(value=6)
+        ttk.Spinbox(opt, from_=1, to=30, textvariable=self.clips, width=5).grid(
+            row=0, column=1, sticky="w"
+        )
+        ttk.Label(opt, text="Whisper:").grid(row=0, column=2, sticky="w", padx=4)
+        self.model = tk.StringVar(value="base")
+        ttk.Combobox(
+            opt,
+            textvariable=self.model,
+            values=["tiny", "base", "small", "medium"],
+            width=8,
+            state="readonly",
+        ).grid(row=0, column=3, sticky="w")
+        ttk.Label(opt, text="LLM model:").grid(row=0, column=4, sticky="w", padx=4)
+        self.llm = tk.StringVar(value="qwen3.6")
+        ttk.Entry(opt, textvariable=self.llm, width=14).grid(row=0, column=5, sticky="w")
+        self.nvenc = tk.BooleanVar(value=False)
+        ttk.Checkbutton(opt, text="GPU encode (nvenc)", variable=self.nvenc).grid(
+            row=0, column=6, sticky="w", padx=8
+        )
+
+        bar = ttk.Frame(self.root)
+        bar.pack(fill="x", **pad)
+        self.run_btn = ttk.Button(bar, text="Make Clips", command=self._on_run)
+        self.run_btn.pack(side="left")
+        self.setup_btn = ttk.Button(bar, text="Run First-Time Setup", command=self._on_setup)
+        self.open_btn = ttk.Button(bar, text="Open Output Folder", command=self._open_out, state="disabled")
+        self.open_btn.pack(side="right")
+        self.status = tk.StringVar(value="…")
+        ttk.Label(bar, textvariable=self.status).pack(side="left", padx=12)
+
+        self.prog = ttk.Progressbar(self.root, mode="indeterminate")
+        self.prog.pack(fill="x", **pad)
+
+        self.log = tk.Text(self.root, height=20, wrap="word", state="disabled",
+                           bg="#101418", fg="#cdd6e0", insertbackground="#cdd6e0")
+        self.log.pack(fill="both", expand=True, **pad)
+        self.out_dir = None
+
+    # -- helpers -----------------------------------------------------------
+    def _browse(self):
+        f = filedialog.askopenfilename(
+            title="Pick a video",
+            filetypes=[("Video", "*.mp4 *.mkv *.mov *.webm *.avi"), ("All", "*.*")],
+        )
+        if f:
+            self.src.set(f)
+
+    def log_line(self, s):
+        self.q.put(s)
+
+    def _pump(self):
+        try:
+            while True:
+                s = self.q.get_nowait()
+                self.log.configure(state="normal")
+                self.log.insert("end", s + "\n")
+                self.log.see("end")
+                self.log.configure(state="disabled")
+        except queue.Empty:
+            pass
+        self.root.after(100, self._pump)
+
+    def _set_busy(self, on, status=None):
+        self.busy = on
+        if status:
+            self.status.set(status)
+        state = "disabled" if on else "normal"
+        self.run_btn.configure(state=state)
+        self.setup_btn.configure(state=state)
+        if on:
+            self.prog.start(12)
+        else:
+            self.prog.stop()
+
+    def _check_ready(self):
+        if runtime_ready():
+            self.status.set("Ready")
+            self.setup_btn.pack_forget()
+        else:
+            self.status.set("First-time setup required")
+            self.run_btn.configure(state="disabled")
+            self.setup_btn.pack(side="left", padx=6)
+
+    # -- actions -----------------------------------------------------------
+    def _on_setup(self):
+        if self.busy:
+            return
+        self._set_busy(True, "Setting up…")
+
+        def work():
+            try:
+                bootstrap(self.uv, self.log_line)
+                self.root.after(0, self._setup_done, True, None)
+            except Exception as e:  # noqa: BLE001
+                self.root.after(0, self._setup_done, False, str(e))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _setup_done(self, ok, err):
+        self._set_busy(False, "Ready" if ok else "Setup failed")
+        if ok:
+            self.run_btn.configure(state="normal")
+            self.setup_btn.pack_forget()
+            messagebox.showinfo(APP, "Setup complete. You can make clips now.")
+        else:
+            messagebox.showerror(APP, f"Setup failed:\n{err}")
+
+    def _on_run(self):
+        if self.busy:
+            return
+        src = self.src.get().strip().strip('"')
+        if not src or not os.path.isfile(src):
+            messagebox.showwarning(APP, "Pick a valid video file first.")
+            return
+        if not runtime_ready():
+            messagebox.showwarning(APP, "Run first-time setup first.")
+            return
+        if shutil.which("ollama") is None:
+            if not messagebox.askyesno(
+                APP,
+                "Ollama not detected. The clip picker needs it.\n\n"
+                "Install from https://ollama.com/download then pull a model "
+                "(e.g. 'ollama pull qwen3.6').\n\nContinue anyway?",
+            ):
+                return
+
+        self.out_dir = os.path.join(
+            os.path.dirname(src), "clips",
+            os.path.splitext(os.path.basename(src))[0],
+        )
+        self.open_btn.configure(state="disabled")
+        self._set_busy(True, "Making clips…")
+
+        cmd = [
+            PYEXE, CLIP_PY, src,
+            "--clips", str(self.clips.get()),
+            "--model", self.model.get(),
+            "--llm-model", self.llm.get().strip() or "qwen3.6",
+            "--out", self.out_dir,
+        ]
+        if self.nvenc.get():
+            cmd.append("--nvenc")
+
+        def work():
+            env = child_env()
+            env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+            try:
+                code = _stream(cmd, self.log_line, env=env)
+                self.root.after(0, self._run_done, code)
+            except Exception as e:  # noqa: BLE001
+                self.log_line(f"ERROR: {e}")
+                self.root.after(0, self._run_done, 1)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _run_done(self, code):
+        ok = code == 0
+        self._set_busy(False, "Done" if ok else "Failed")
+        if ok and self.out_dir and os.path.isdir(self.out_dir):
+            self.open_btn.configure(state="normal")
+            messagebox.showinfo(APP, f"Clips saved to:\n{self.out_dir}")
+        elif not ok:
+            messagebox.showerror(APP, "Clip job failed — see the log.")
+
+    def _open_out(self):
+        if self.out_dir and os.path.isdir(self.out_dir):
+            os.startfile(self.out_dir)  # noqa: S606
+
+
+def main():
+    root = tk.Tk()
+    try:
+        ttk.Style().theme_use("vista")
+    except tk.TclError:
+        pass
+    ClipperGUI(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

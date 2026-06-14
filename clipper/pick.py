@@ -1,0 +1,149 @@
+"""Pick viral clip ranges from the transcript using a local Ollama model."""
+import json
+import urllib.error
+import urllib.request
+
+OLLAMA_URL = "http://localhost:11434/api/generate"
+
+SYSTEM = """You are a world-class short-form video editor (TikTok, Reels, YouTube Shorts).
+You are given a timestamped transcript of a long video. Find the BEST self-contained
+moments that would go viral as a standalone vertical clip.
+
+Rules for each clip:
+- Must make sense WITHOUT the rest of the video (no "as I said earlier").
+- Start on a strong hook, end on a punchline / payoff / clean thought.
+- Length between {min_s} and {max_s} seconds.
+- Pick moments with emotion, controversy, a surprising claim, a story, a hot take,
+  a useful tip, or a funny line. Skip filler, intros, and rambling.
+
+Return STRICT JSON only, no prose:
+{{"clips":[{{"start":<seconds float>,"end":<seconds float>,"title":"<punchy 3-6 word hook>","reason":"<why it pops>","score":<0-100 viral potential>}}]}}
+"""
+
+
+def _lines(words, max_words=12, max_gap=1.2):
+    """Group words into readable timestamped lines for the LLM."""
+    out, cur = [], []
+    for w in words:
+        if cur and (
+            len(cur) >= max_words
+            or w["start"] - cur[-1]["end"] > max_gap
+            or cur[-1]["word"][-1:] in ".!?"
+        ):
+            out.append(cur)
+            cur = []
+        cur.append(w)
+    if cur:
+        out.append(cur)
+    return [
+        f"[{ln[0]['start']:.1f}] " + " ".join(x["word"] for x in ln) for ln in out
+    ]
+
+
+def _ask(model, transcript, min_s, max_s, temperature):
+    prompt = (
+        SYSTEM.format(min_s=min_s, max_s=max_s)
+        + "\n\nTRANSCRIPT:\n"
+        + transcript
+        + "\n\nReturn the JSON now."
+    )
+    payload = {
+        "model": model,
+        "prompt": prompt,
+        "stream": False,
+        "format": "json",
+        "think": False,  # thinking models (qwen3.6) return empty JSON otherwise
+        "options": {"temperature": temperature, "num_ctx": 8192},
+    }
+
+    def _call(body_dict):
+        req = urllib.request.Request(
+            OLLAMA_URL,
+            data=json.dumps(body_dict).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=600) as r:
+            return json.loads(r.read())
+
+    try:
+        resp = _call(payload)
+    except urllib.error.HTTPError:
+        # model doesn't accept the think flag -> retry without it
+        payload.pop("think", None)
+        resp = _call(payload)
+    raw = resp.get("response", "{}")
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        # some models wrap or add stray text; grab the outer braces
+        s, e = raw.find("{"), raw.rfind("}")
+        data = json.loads(raw[s : e + 1]) if s >= 0 else {"clips": []}
+    return data.get("clips", [])
+
+
+def pick_clips(
+    words,
+    duration,
+    model="qwen3.6",
+    n=6,
+    min_s=18,
+    max_s=60,
+    window_s=600,
+    temperature=0.4,
+):
+    """Return up to n clip dicts sorted by score, clamped to valid ranges."""
+    # window long videos so the transcript fits comfortably in context
+    windows = []
+    start = 0.0
+    while start < duration:
+        end = start + window_s
+        chunk = [w for w in words if start <= w["start"] < end]
+        if chunk:
+            windows.append(chunk)
+        start = end
+
+    raw = []
+    for i, chunk in enumerate(windows):
+        print(f"[pick] window {i + 1}/{len(windows)} ({len(chunk)} words) -> {model}")
+        transcript = "\n".join(_lines(chunk))
+        try:
+            raw.extend(_ask(model, transcript, min_s, max_s, temperature))
+        except Exception as e:  # noqa: BLE001
+            print(f"[pick] window {i + 1} failed: {e}")
+
+    clips = []
+    for c in raw:
+        try:
+            s = max(0.0, float(c["start"]))
+            e = min(duration, float(c["end"]))
+        except (KeyError, ValueError, TypeError):
+            continue
+        dur = e - s
+        if dur < min_s:
+            e = min(duration, s + min_s)
+            dur = e - s
+        if dur > max_s:
+            e = s + max_s
+            dur = max_s
+        if dur < 8:
+            continue
+        clips.append(
+            {
+                "start": s,
+                "end": e,
+                "title": str(c.get("title", "clip")).strip()[:80] or "clip",
+                "reason": str(c.get("reason", "")).strip()[:200],
+                "score": int(c.get("score", 50)) if str(c.get("score", "")).strip().isdigit() else 50,
+            }
+        )
+
+    # dedupe overlapping picks, keep higher score
+    clips.sort(key=lambda c: c["score"], reverse=True)
+    kept = []
+    for c in clips:
+        if any(not (c["end"] <= k["start"] or c["start"] >= k["end"]) for k in kept):
+            continue
+        kept.append(c)
+        if len(kept) >= n:
+            break
+    return kept
