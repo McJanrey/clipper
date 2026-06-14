@@ -46,6 +46,15 @@ def main():
 
     port = _free_port()
     os.environ["CLIPPER_PORT"] = str(port)
+    # hand the port to the launcher splash so it knows when we're up
+    port_file = os.path.join(
+        os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Clipper", "app.port")
+    try:
+        os.makedirs(os.path.dirname(port_file), exist_ok=True)
+        with open(port_file, "w", encoding="utf-8") as f:
+            f.write(str(port))
+    except OSError:
+        pass
 
     import uvicorn
     from web.server import app as fastapi_app
