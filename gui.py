@@ -48,7 +48,7 @@ PIP_PKGS = [
     "uvicorn",
     "pywebview",
 ]
-APP_VERSION = "1.8.0"  # bump on every release so installs re-sync source + deps
+APP_VERSION = "1.8.1"  # bump on every release so installs re-sync source + deps
 STAMP = os.path.join(APPSRC, ".version")
 
 
