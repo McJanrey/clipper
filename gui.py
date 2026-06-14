@@ -44,7 +44,7 @@ PIP_PKGS = [
     "fastapi",
     "uvicorn",
 ]
-APP_VERSION = "1.4.0"  # bump on every release so installs re-sync source + deps
+APP_VERSION = "1.5.0"  # bump on every release so installs re-sync source + deps
 STAMP = os.path.join(APPSRC, ".version")
 
 

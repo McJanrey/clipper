@@ -6,6 +6,7 @@ Spawns clip.py per job, streams progress over SSE, serves the clip gallery.
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -28,20 +29,57 @@ JOBS_DIR.mkdir(parents=True, exist_ok=True)
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 app = FastAPI(title="Clipper")
 JOBS: dict[str, dict] = {}
+# one clip job at a time — a single GPU can't run two whisper passes without
+# thrashing VRAM (that stacking is what stalled earlier runs).
+RUN_LOCK = threading.Lock()
 
 
 class ClipReq(BaseModel):
     source: str
-    clips: int = 6
+    clips: int = 0  # 0 = auto (every moment above min_score)
+    min_score: int = 72
+    interval: int = 0  # >0 = fixed N-second timeline clips
     model: str = "base"
     llm_model: str = "llama3.1:8b"
-    nvenc: bool = False
+    nvenc: bool = True
     title: bool = True
     min_s: int = 18
     max_s: int = 60
     section: str | None = None
     prompt: str | None = None
     caption_style: str = "karaoke"
+    vid_title: str | None = None
+    vid_thumb: str | None = None
+    uploader: str | None = None
+    duration: int = 0
+
+
+def _safe_under(base: Path, *parts: str) -> Path | None:
+    """Resolve parts under base, rejecting path traversal (.. / absolute)."""
+    p = base
+    for part in parts:
+        part = os.path.basename(part)  # strip any path components
+        if not part or part in (".", ".."):
+            return None
+        p = p / part
+    rp = p.resolve()
+    if base.resolve() not in rp.parents and rp != base.resolve():
+        return None
+    return rp
+
+
+def _write_meta(job_id: str, req: "ClipReq", status: str, clip_count: int = 0):
+    outdir = JOBS_DIR / job_id
+    outdir.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "id": job_id, "source": req.source,
+        "title": req.vid_title or os.path.basename(req.source) or req.source,
+        "thumbnail": req.vid_thumb or "", "uploader": req.uploader or "",
+        "duration": req.duration, "created": JOBS.get(job_id, {}).get("t0", time.time()),
+        "mode": "interval" if req.interval else "viral",
+        "status": status, "clip_count": clip_count,
+    }
+    (outdir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
 
 
 def _update_stage(line: str, job: dict):
@@ -57,7 +95,10 @@ def _update_stage(line: str, job: dict):
         st, pct = "Transcribed", 45
     elif line.startswith("[detect]"):
         st, pct = "Finding viral moments", 55
-    elif "clips selected" in line:
+    elif "clips selected" in line or line.startswith("[interval]"):
+        m = re.search(r"(\d+)", line)
+        if m:
+            job["total"] = int(m.group(1))
         st, pct = "Rendering clips", 60
     elif line.startswith("[render]"):
         job["rendered"] += 1
@@ -79,13 +120,34 @@ def _run_job(job_id: str, req: ClipReq):
     job = JOBS[job_id]
     outdir = JOBS_DIR / job_id
     outdir.mkdir(parents=True, exist_ok=True)
+    # clamp user input to sane ranges
+    req.interval = max(0, min(req.interval, 3600))
+    req.min_score = max(0, min(req.min_score, 100))
+    req.clips = max(0, min(req.clips, 40))
+    req.min_s = max(3, min(req.min_s, 600))
+    req.max_s = max(req.min_s, min(req.max_s, 600))
+    _write_meta(job_id, req, "running")
+
+    if RUN_LOCK.locked():
+        job["stage"] = "Waiting for the current job to finish…"
+        job["events"].append({"stage": job["stage"], "pct": 1, "eta": 0, "status": "running"})
+
+    with RUN_LOCK:
+        job["t0"] = time.time()  # reset so ETA excludes queue wait
+        _run_subprocess(job_id, req, job, outdir)
+
+
+def _run_subprocess(job_id, req, job, outdir):
     cmd = [
         sys.executable, "-u", str(CLIP_PY), req.source,
-        "--clips", str(req.clips), "--model", req.model,
-        "--llm-model", req.llm_model, "--out", str(outdir),
-        "--min", str(req.min_s), "--max", str(req.max_s),
+        "--model", req.model, "--llm-model", req.llm_model,
+        "--out", str(outdir), "--min", str(req.min_s), "--max", str(req.max_s),
         "--caption-style", req.caption_style,
     ]
+    if req.interval > 0:
+        cmd += ["--interval", str(req.interval)]
+    else:
+        cmd += ["--clips", str(req.clips), "--min-score", str(req.min_score)]
     if req.nvenc:
         cmd.append("--nvenc")
     if not req.title:
@@ -118,7 +180,8 @@ def _run_job(job_id: str, req: ClipReq):
     job["clips"] = clips
     job["status"] = "done" if rc == 0 and clips else "failed"
     job["pct"] = 100
-    job["events"].append({"stage": "Done", "pct": 100, "status": job["status"]})
+    job["events"].append({"stage": "Done", "pct": 100, "eta": 0, "status": job["status"]})
+    _write_meta(job_id, req, job["status"], len(clips))
 
 
 @app.post("/api/clip")
@@ -153,13 +216,35 @@ def video_info(url: str):
         return {"title": "", "duration": 0, "thumbnail": "", "uploader": "", "error": str(e)}
 
 
+@app.get("/api/library")
+def library():
+    """List past jobs (persisted on disk) newest first, for the Library view."""
+    items = []
+    base = JOBS_DIR.resolve()
+    for meta in base.glob("*/meta.json"):
+        try:
+            items.append(json.loads(meta.read_text(encoding="utf-8")))
+        except Exception:  # noqa: BLE001
+            continue
+    items.sort(key=lambda m: m.get("created", 0), reverse=True)
+    return items
+
+
 @app.get("/api/jobs/{job_id}")
 def job_status(job_id: str):
     job = JOBS.get(job_id)
-    if not job:
-        return JSONResponse({"error": "not found"}, status_code=404)
-    return {"status": job["status"], "stage": job["stage"], "pct": job["pct"],
-            "eta": job.get("eta", 0), "clips": job["clips"]}
+    if job:
+        return {"status": job["status"], "stage": job["stage"], "pct": job["pct"],
+                "eta": job.get("eta", 0), "clips": job["clips"]}
+    # disk fallback: a finished job from a previous session (Library browse)
+    outdir = _safe_under(JOBS_DIR, job_id)
+    cj = outdir / "clips.json" if outdir else None
+    if cj and cj.exists():
+        clips = json.loads(cj.read_text(encoding="utf-8"))
+        for c in clips:
+            c["poster"] = os.path.splitext(c["file"])[0] + ".jpg"
+        return {"status": "done", "stage": "Done", "pct": 100, "eta": 0, "clips": clips}
+    return JSONResponse({"error": "not found"}, status_code=404)
 
 
 @app.get("/api/events/{job_id}")
@@ -182,8 +267,8 @@ async def job_events(job_id: str):
 
 @app.get("/clips/{job_id}/{fname}")
 def clip_file(job_id: str, fname: str):
-    f = JOBS_DIR / job_id / fname
-    if not f.exists():
+    f = _safe_under(JOBS_DIR, job_id, fname)
+    if not f or not f.is_file():
         return JSONResponse({"error": "not found"}, status_code=404)
     return FileResponse(str(f))
 

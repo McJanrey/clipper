@@ -16,7 +16,7 @@ import time
 
 from clipper.transcribe import transcribe
 from clipper.pick import ensure_ollama
-from clipper.detect import detect_clips
+from clipper.detect import detect_clips, interval_clips
 from clipper.render import render_clip
 from clipper.fetch import is_url, download
 
@@ -34,7 +34,12 @@ def main():
     ap.add_argument("--model", default="base", help="whisper size: tiny|base|small|medium")
     ap.add_argument("--llm-model", default="llama3.1:8b",
                     help="ollama model for picking (must fit your VRAM; big models like qwen3.6 time out on 8GB)")
-    ap.add_argument("--clips", type=int, default=6, help="max clips to produce")
+    ap.add_argument("--clips", type=int, default=0,
+                    help="max clips (0 = auto: every moment above --min-score)")
+    ap.add_argument("--min-score", type=int, default=72,
+                    help="viral-score threshold when --clips is 0 (auto mode)")
+    ap.add_argument("--interval", type=int, default=0,
+                    help="chop into fixed N-second clips instead of AI picking (e.g. 60)")
     ap.add_argument("--min", type=int, default=18, help="min clip seconds")
     ap.add_argument("--max", type=int, default=60, help="max clip seconds")
     ap.add_argument("--nvenc", action="store_true", help="GPU encode (h264_nvenc)")
@@ -67,10 +72,17 @@ def main():
     words, duration, wav = transcribe(source, args.model, prefer_cuda=not args.no_cuda)
 
     try:
-        clips = detect_clips(
-            source, wav, words, duration, model=args.llm_model, n=args.clips,
-            min_s=args.min, max_s=args.max, extra_prompt=args.prompt,
-        )
+        if args.interval > 0:
+            clips = interval_clips(duration, args.interval)
+            print(f"[interval] {len(clips)} x {args.interval}s clips")
+        else:
+            cap = args.clips if args.clips > 0 else 40
+            threshold = 0 if args.clips > 0 else args.min_score
+            clips = detect_clips(
+                source, wav, words, duration, model=args.llm_model, n=cap,
+                min_s=args.min, max_s=args.max, extra_prompt=args.prompt,
+                min_score=threshold,
+            )
     finally:
         if wav and os.path.isfile(wav):
             os.remove(wav)

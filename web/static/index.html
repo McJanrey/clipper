@@ -65,19 +65,29 @@ tailwind.config = {
           <!-- options -->
           <div id="opts" class="hidden mt-4 bg-ink-850 rounded-xl p-5 text-sm text-left space-y-4">
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
-              <label class="flex flex-col gap-1">Clips
-                <input id="o-clips" type="number" min="1" max="30" value="6" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
-              <label class="flex flex-col gap-1">Clip length
+              <label class="flex flex-col gap-1">Mode
+                <select id="o-mode" class="bg-ink-800 rounded px-2 py-1.5 outline-none">
+                  <option value="viral" selected>Viral moments (auto)</option>
+                  <option value="interval">Fixed intervals</option></select></label>
+              <label id="wrap-length" class="flex flex-col gap-1">Clip length
                 <select id="o-length" class="bg-ink-800 rounded px-2 py-1.5 outline-none">
                   <option value="15,30">15–30s</option>
                   <option value="18,60" selected>30–60s</option>
                   <option value="60,90">60–90s</option>
                   <option value="8,120">Auto (any)</option></select></label>
+              <label id="wrap-interval" class="hidden flex-col gap-1">Interval (sec)
+                <input id="o-interval" type="number" min="15" max="600" value="60" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
               <label class="flex flex-col gap-1">Whisper
                 <select id="o-model" class="bg-ink-800 rounded px-2 py-1.5 outline-none">
                   <option>tiny</option><option selected>base</option><option>small</option><option>medium</option></select></label>
               <label class="flex flex-col gap-1">LLM model
                 <input id="o-llm" type="text" value="llama3.1:8b" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
+            </div>
+            <div id="viral-adv" class="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <label class="flex flex-col gap-1">Min viral score
+                <input id="o-minscore" type="number" min="0" max="100" value="72" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
+              <label class="flex flex-col gap-1">Max clips <span class="text-gray-500 text-xs">(0 = all)</span>
+                <input id="o-clips" type="number" min="0" max="40" value="0" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
             </div>
 
             <div>
@@ -152,9 +162,16 @@ tailwind.config = {
       </div>
     </section>
 
-    <!-- LIBRARY (placeholder) -->
-    <section id="view-library" class="hidden px-8 py-14 text-center text-gray-500">
-      <p class="text-lg">Your generated clips live under <code class="text-brand">clips/web/</code>.</p>
+    <!-- LIBRARY -->
+    <section id="view-library" class="hidden px-8 py-10">
+      <h2 class="text-2xl font-bold mb-1">Library</h2>
+      <p class="text-gray-500 text-sm mb-6">Every video you've processed. Click one to open its clips.</p>
+      <div id="lib-grid" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-5"></div>
+      <div id="lib-clips" class="hidden mt-8">
+        <button id="lib-back" class="text-brand text-sm mb-4">← back to library</button>
+        <h3 id="lib-title" class="text-xl font-bold mb-4"></h3>
+        <div id="lib-gallery" class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-4"></div>
+      </div>
     </section>
   </main>
 </div>

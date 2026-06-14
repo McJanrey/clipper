@@ -37,9 +37,30 @@ def _action_clips(wav, words, duration, model, min_s, max_s):
     return out
 
 
-def detect_clips(video, wav, words, duration, model="llama3.1:8b", n=6,
-                 min_s=18, max_s=60, extra_prompt=None):
-    """Return up to n clips mixing speech-driven and action-driven moments."""
+def interval_clips(duration, interval, start=0.0):
+    """Chop [start, duration] into fixed-length clips (timeline mode)."""
+    clips = []
+    k = 1
+    t = float(start)
+    while t < duration:
+        end = min(duration, t + interval)
+        if end - t >= max(3.0, interval * 0.3):  # skip a tiny trailing sliver
+            clips.append({
+                "start": t, "end": end, "title": f"Part {k}",
+                "reason": "interval", "score": 0, "source": "interval",
+            })
+        t += interval
+        k += 1
+    return clips
+
+
+def detect_clips(video, wav, words, duration, model="llama3.1:8b", n=40,
+                 min_s=18, max_s=60, extra_prompt=None, min_score=0):
+    """Return clips mixing speech-driven and action-driven moments.
+
+    If min_score > 0 (auto mode) every non-overlapping moment at/above that
+    score is kept, up to n. If min_score == 0, the top n are kept.
+    """
     speech = pick_clips(words, duration, model=model, n=n,
                         min_s=min_s, max_s=max_s, extra_prompt=extra_prompt)
     for c in speech:
@@ -49,10 +70,12 @@ def detect_clips(video, wav, words, duration, model="llama3.1:8b", n=6,
 
     print(f"[detect] {len(speech)} speech + {len(action)} action candidates")
 
-    # merge, prefer higher score, drop overlaps
+    # merge, prefer higher score, drop overlaps, apply score threshold
     allc = sorted(speech + action, key=lambda c: c["score"], reverse=True)
     kept = []
     for c in allc:
+        if c["score"] < min_score:
+            continue
         if any(not (c["end"] <= k["start"] or c["start"] >= k["end"]) for k in kept):
             continue
         kept.append(c)

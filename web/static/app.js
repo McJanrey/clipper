@@ -15,7 +15,6 @@ const TOOLS = [
   { icon: "🎥", label: "B-roll" },
   { icon: "🪝", label: "AI Hook" },
 ];
-
 const CAPTIONS = [
   { id: "karaoke", name: "Karaoke", hi: "#f0e000" },
   { id: "beasty", name: "Beasty", hi: "#00ff00" },
@@ -24,6 +23,7 @@ const CAPTIONS = [
   { id: "fire", name: "Fire", hi: "#ff4500" },
 ];
 let captionStyle = "karaoke";
+let lastInfo = {};
 
 // tool grid
 const tpl = $("#tool-tpl");
@@ -40,11 +40,9 @@ TOOLS.forEach((t) => {
 });
 
 // caption swatches
-const capWrap = $("#captions");
 CAPTIONS.forEach((c) => {
   const b = document.createElement("button");
   b.className = "cap px-3 py-2 rounded-lg bg-ink-800 border border-ink-700 flex items-center gap-2 text-xs";
-  b.dataset.id = c.id;
   b.innerHTML = `<span class="w-3 h-3 rounded-full" style="background:${c.hi}"></span>${c.name}`;
   b.onclick = () => {
     captionStyle = c.id;
@@ -52,7 +50,7 @@ CAPTIONS.forEach((c) => {
     b.classList.add("border-brand", "text-brand");
   };
   if (c.id === captionStyle) b.classList.add("border-brand", "text-brand");
-  capWrap.appendChild(b);
+  $("#captions").appendChild(b);
 });
 
 function toast(msg) {
@@ -62,20 +60,33 @@ function toast(msg) {
 }
 const fmtDur = (s) => s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "--:--";
 const fmtEta = (s) => !s ? "" : s > 90 ? `ETA ${Math.round(s / 60)}m` : `ETA ${s}s`;
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 $("#opts-toggle").onclick = () => $("#opts").classList.toggle("hidden");
 document.querySelectorAll(".src-btn").forEach((b) => b.onclick = () => { $("#source").focus(); toast("Paste the link above, then hit →"); });
+
+// mode toggle (viral vs interval)
+$("#o-mode").onchange = () => {
+  const interval = $("#o-mode").value === "interval";
+  $("#wrap-interval").classList.toggle("hidden", !interval);
+  $("#wrap-length").classList.toggle("hidden", interval);
+  $("#viral-adv").classList.toggle("hidden", interval);
+};
+
+// nav
 document.querySelectorAll(".nav-item").forEach((n) => n.onclick = () => {
-  $("#view-home").classList.toggle("hidden", n.dataset.view !== "home");
-  $("#view-library").classList.toggle("hidden", n.dataset.view !== "library");
+  const v = n.dataset.view;
+  $("#view-home").classList.toggle("hidden", v !== "home");
+  $("#view-library").classList.toggle("hidden", v !== "library");
+  if (v === "library") loadLibrary();
 });
 
-// fetch metadata for the preview card when a link is entered
+// preview metadata
 let infoTimer;
 $("#source").addEventListener("input", () => {
   clearTimeout(infoTimer);
   const v = $("#source").value.trim();
-  if (!/^https?:\/\//i.test(v)) { $("#preview").classList.add("hidden"); return; }
+  if (!/^https?:\/\//i.test(v)) { $("#preview").classList.add("hidden"); lastInfo = {}; return; }
   infoTimer = setTimeout(() => loadInfo(v), 600);
 });
 async function loadInfo(url) {
@@ -83,6 +94,7 @@ async function loadInfo(url) {
     const r = await fetch(`/api/info?url=${encodeURIComponent(url)}`);
     const d = await r.json();
     if (!d.title) return;
+    lastInfo = d;
     $("#pv-thumb").src = d.thumbnail || "";
     $("#pv-title").textContent = d.title;
     $("#pv-up").textContent = d.uploader || "";
@@ -98,13 +110,16 @@ async function startClip() {
   const source = $("#source").value.trim();
   if (!source) { toast("Paste a video link first"); return; }
 
+  const interval = $("#o-mode").value === "interval" ? (+$("#o-interval").value || 60) : 0;
   const [min_s, max_s] = $("#o-length").value.split(",").map(Number);
   const from = $("#o-from").value.trim(), to = $("#o-to").value.trim();
   const section = from && to ? `${from}-${to}` : null;
 
   const body = {
     source,
-    clips: +$("#o-clips").value || 6,
+    interval,
+    clips: +$("#o-clips").value || 0,
+    min_score: +$("#o-minscore").value || 72,
     model: $("#o-model").value,
     llm_model: $("#o-llm").value.trim() || "llama3.1:8b",
     nvenc: $("#o-nvenc").checked,
@@ -112,30 +127,42 @@ async function startClip() {
     min_s, max_s, section,
     prompt: $("#o-prompt").value.trim() || null,
     caption_style: captionStyle,
+    vid_title: lastInfo.title || null,
+    vid_thumb: lastInfo.thumbnail || null,
+    uploader: lastInfo.uploader || null,
+    duration: lastInfo.duration || 0,
   };
 
   $("#go").disabled = true;
   $("#results").classList.add("hidden");
   $("#gallery").innerHTML = "";
-  $("#pv-overlay").classList.remove("hidden");
-  showProgress("Starting…", 2, 0);
+  if (!$("#preview").classList.contains("hidden")) $("#pv-overlay").classList.remove("hidden");
+  showProgress(interval ? "Starting (interval mode)…" : "Starting…", 2, 0);
 
   let id;
   try {
     const r = await fetch("/api/clip", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!r.ok) throw new Error(await r.text());
     id = (await r.json()).id;
-  } catch {
-    showProgress("Failed to start — is the server running?", 0, 0, true);
+  } catch (e) {
+    showProgress("Failed to start the job", 0, 0, true);
     $("#go").disabled = false; return;
   }
 
+  let settled = false;
+  const done = (status) => { if (settled) return; settled = true; es.close(); finish(id, status); };
   const es = new EventSource(`/api/events/${id}`);
   es.onmessage = (ev) => {
     const d = JSON.parse(ev.data);
     showProgress(d.stage, d.pct, d.eta, d.status === "failed");
-    if (d.status === "done" || d.status === "failed") { es.close(); finish(id, d.status); }
+    if (d.status === "done" || d.status === "failed") done(d.status);
   };
-  es.onerror = () => { es.close(); finish(id, "done"); };
+  // a dropped stream isn't terminal — poll the job before deciding
+  es.onerror = async () => {
+    if (settled) return;
+    try { const j = await (await fetch(`/api/jobs/${id}`)).json(); if (j.status !== "running") done(j.status); }
+    catch {}
+  };
 }
 
 function showProgress(stage, pct, eta = 0, failed = false) {
@@ -146,7 +173,6 @@ function showProgress(stage, pct, eta = 0, failed = false) {
   $("#bar").style.width = `${pct}%`;
   $("#bar").classList.toggle("bg-red-500", failed);
   $("#bar").classList.toggle("bg-brand", !failed);
-  // thumbnail overlay
   $("#pv-pct").textContent = `${pct}%`;
   $("#pv-eta").textContent = failed ? "failed" : fmtEta(eta);
 }
@@ -161,34 +187,73 @@ async function finish(id, status) {
     return;
   }
   setTimeout(() => $("#progress").classList.add("hidden"), 600);
-  renderGallery(id, job.clips);
+  renderInto($("#gallery"), id, job.clips);
+  $("#results").classList.remove("hidden");
+  $("#results").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-function renderGallery(id, clips) {
-  const g = $("#gallery");
+function renderInto(g, id, clips) {
   g.innerHTML = "";
   clips.forEach((c) => {
     const poster = `/clips/${id}/${encodeURIComponent(c.poster)}`;
     const video = `/clips/${id}/${encodeURIComponent(c.file)}`;
     const score = c.score ?? 0;
     const hue = score >= 85 ? "bg-brand text-ink-950" : score >= 70 ? "bg-yellow-400 text-ink-950" : "bg-ink-700 text-gray-200";
+    const badge = score > 0 ? `<span class="absolute top-2 left-2 ${hue} text-xs font-bold px-2 py-0.5 rounded-full">★ ${score}</span>` : "";
     const el = document.createElement("div");
     el.className = "card-hover bg-ink-850 border border-ink-800 rounded-xl overflow-hidden cursor-pointer";
     el.innerHTML = `
       <div class="relative aspect-[9/16] bg-black">
         <img src="${poster}" class="w-full h-full object-cover" onerror="this.style.opacity=.2" />
-        <span class="absolute top-2 left-2 ${hue} text-xs font-bold px-2 py-0.5 rounded-full">★ ${score}</span>
+        ${badge}
       </div>
       <div class="p-2.5">
-        <p class="text-xs font-semibold leading-snug line-clamp-2">${c.title || "Clip"}</p>
+        <p class="text-xs font-semibold leading-snug line-clamp-2">${esc(c.title || "Clip")}</p>
         <a href="${video}" download class="mt-2 block text-center text-xs bg-ink-800 hover:bg-brand hover:text-ink-950 rounded-md py-1.5" onclick="event.stopPropagation()">Download</a>
       </div>`;
     el.querySelector(".relative").onclick = () => openModal(video, c.title || "Clip");
     g.appendChild(el);
   });
-  $("#results").classList.remove("hidden");
-  $("#results").scrollIntoView({ behavior: "smooth", block: "start" });
 }
+
+// ---- Library ----
+async function loadLibrary() {
+  $("#lib-clips").classList.add("hidden");
+  $("#lib-grid").classList.remove("hidden");
+  const g = $("#lib-grid");
+  g.innerHTML = `<p class="text-gray-500">Loading…</p>`;
+  let items = [];
+  try { items = await (await fetch("/api/library")).json(); } catch {}
+  if (!items.length) { g.innerHTML = `<p class="text-gray-500">No videos yet — make some clips first.</p>`; return; }
+  g.innerHTML = "";
+  items.forEach((m) => {
+    const el = document.createElement("div");
+    el.className = "card-hover bg-ink-850 border border-ink-800 rounded-xl overflow-hidden cursor-pointer";
+    const statusBadge = m.status !== "done"
+      ? `<span class="absolute top-2 left-2 bg-yellow-500/90 text-ink-950 text-xs px-2 py-0.5 rounded">${esc(m.status)}</span>` : "";
+    el.innerHTML = `
+      <div class="relative aspect-video bg-ink-800">
+        <img src="${esc(m.thumbnail || "")}" class="w-full h-full object-cover" onerror="this.style.opacity=.15" />
+        <span class="absolute bottom-2 right-2 bg-black/80 text-xs px-2 py-0.5 rounded">${m.clip_count} clips</span>
+        ${statusBadge}
+      </div>
+      <div class="p-3">
+        <p class="font-semibold text-sm line-clamp-2">${esc(m.title)}</p>
+        <p class="text-gray-500 text-xs mt-1">${esc(m.uploader || "")} · ${esc(m.mode)}</p>
+      </div>`;
+    el.onclick = () => openLibJob(m);
+    g.appendChild(el);
+  });
+}
+async function openLibJob(m) {
+  if (!m.clip_count) { toast(m.status === "done" ? "No clips in this video" : `Still ${m.status}…`); return; }
+  const job = await (await fetch(`/api/jobs/${m.id}`)).json();
+  $("#lib-title").textContent = m.title;
+  renderInto($("#lib-gallery"), m.id, job.clips || []);
+  $("#lib-grid").classList.add("hidden");
+  $("#lib-clips").classList.remove("hidden");
+}
+$("#lib-back").onclick = () => { $("#lib-clips").classList.add("hidden"); $("#lib-grid").classList.remove("hidden"); };
 
 function openModal(video, title) {
   $("#player").src = video;
