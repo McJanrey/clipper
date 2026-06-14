@@ -79,6 +79,24 @@ def _lines(words, max_words=12, max_gap=1.2):
     ]
 
 
+def _snap_end(words, start, min_s, max_s, duration):
+    """Pick a natural clip end: at least min_s after start, ending on the next
+    sentence boundary, capped at max_s. Gives varied, sentence-aligned lengths
+    instead of flooring everything to min_s."""
+    floor = start + min_s
+    ceil = min(duration, start + max_s)
+    end = floor
+    for w in words:
+        if w["end"] <= start:
+            continue
+        if w["end"] > ceil:
+            break
+        end = w["end"]
+        if w["end"] >= floor and w["word"][-1:] in ".!?":
+            break  # clean sentence end past the minimum
+    return min(max(end, floor), ceil)
+
+
 def _ask(model, transcript, min_s, max_s, temperature, extra_prompt=None):
     focus = ""
     if extra_prompt:
@@ -199,13 +217,13 @@ def pick_clips(
         except (KeyError, ValueError, TypeError):
             continue
         dur = e - s
-        if dur < min_s:
-            e = min(duration, s + min_s)
+        # the LLM's end time is unreliable (it tends to collapse to ~0, which
+        # floored every clip to min_s). When the range is out of bounds, rebuild
+        # the end from the transcript so clips end on a real sentence.
+        if dur < min_s or dur > max_s:
+            e = _snap_end(words, s, min_s, max_s, duration)
             dur = e - s
-        if dur > max_s:
-            e = s + max_s
-            dur = max_s
-        if dur < 8:
+        if dur < min_s * 0.6:
             continue
         clips.append(
             {

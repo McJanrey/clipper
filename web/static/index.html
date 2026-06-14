@@ -67,7 +67,7 @@ tailwind.config = {
           </div>
 
           <!-- options -->
-          <div id="opts" class="hidden mt-4 bg-ink-850 rounded-xl p-5 text-sm text-left space-y-4">
+          <div id="opts" class="mt-4 bg-ink-850 rounded-xl p-5 text-sm text-left space-y-4">
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
               <label class="flex flex-col gap-1">Mode
                 <select id="o-mode" class="bg-ink-800 rounded px-2 py-1.5 outline-none">
@@ -75,8 +75,8 @@ tailwind.config = {
                   <option value="interval">Fixed intervals</option></select></label>
               <label id="wrap-length" class="flex flex-col gap-1">Clip length
                 <select id="o-length" class="bg-ink-800 rounded px-2 py-1.5 outline-none">
-                  <option value="8,90" selected>Auto (&lt;90s)</option>
-                  <option value="8,30">&lt;30s</option>
+                  <option value="20,90" selected>Auto (&lt;90s)</option>
+                  <option value="10,30">&lt;30s</option>
                   <option value="30,60">30s–60s</option>
                   <option value="60,90">60s–90s</option>
                   <option value="90,180">90s–3min</option>
