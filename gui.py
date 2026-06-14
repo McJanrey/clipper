@@ -40,11 +40,37 @@ PIP_PKGS = [
     "nvidia-cuda-runtime-cu12",
     "yt-dlp",
 ]
+APP_VERSION = "1.1.1"  # bump on every release so installs re-sync source + deps
+STAMP = os.path.join(APPSRC, ".version")
+
+
+def is_frozen() -> bool:
+    return hasattr(sys, "_MEIPASS")
 
 
 def resource_path(rel: str) -> str:
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, rel)
+
+
+def installed_version() -> str:
+    try:
+        with open(STAMP, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def sync_after_update(uv_path, log):
+    """When a new exe runs over an existing install, refresh the copied app
+    source and pick up any newly-added pip packages (e.g. yt-dlp in 1.1)."""
+    _copy_app_source(log)
+    if os.path.isfile(PYEXE):
+        log("updating dependencies for new version...")
+        _stream([uv_path, "pip", "install", "--python", PYEXE, *PIP_PKGS], log)
+    with open(STAMP, "w", encoding="utf-8") as f:
+        f.write(APP_VERSION)
+    log(f"updated to {APP_VERSION}")
 
 
 def child_env() -> dict:
@@ -130,6 +156,8 @@ def bootstrap(uv_path, log):
         raise RuntimeError("pip install failed")
 
     _ensure_ffmpeg(log)
+    with open(STAMP, "w", encoding="utf-8") as f:
+        f.write(APP_VERSION)
     log("=== setup complete ===")
 
 
@@ -257,12 +285,30 @@ class ClipperGUI:
 
     def _check_ready(self):
         if runtime_ready():
-            self.status.set("Ready")
             self.setup_btn.pack_forget()
+            if is_frozen() and installed_version() != APP_VERSION:
+                self._auto_sync()
+            else:
+                self.status.set("Ready")
         else:
             self.status.set("First-time setup required")
             self.run_btn.configure(state="disabled")
             self.setup_btn.pack(side="left", padx=6)
+
+    def _auto_sync(self):
+        """New exe over an existing install -> refresh source + deps quietly."""
+        self._set_busy(True, f"Updating to {APP_VERSION}…")
+        self.log_line(f"New version {APP_VERSION} detected — updating install…")
+
+        def work():
+            try:
+                sync_after_update(self.uv, self.log_line)
+                self.root.after(0, lambda: self._set_busy(False, "Ready"))
+            except Exception as e:  # noqa: BLE001
+                self.log_line(f"update failed: {e}")
+                self.root.after(0, lambda: self._set_busy(False, "Ready"))
+
+        threading.Thread(target=work, daemon=True).start()
 
     # -- actions -----------------------------------------------------------
     def _on_setup(self):
