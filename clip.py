@@ -15,7 +15,7 @@ import sys
 import time
 
 from clipper.transcribe import transcribe
-from clipper.pick import pick_clips
+from clipper.pick import pick_clips, ensure_ollama
 from clipper.render import render_clip
 from clipper.fetch import is_url, download
 
@@ -35,6 +35,13 @@ def main():
     ap.add_argument("--nvenc", action="store_true", help="GPU encode (h264_nvenc)")
     ap.add_argument("--no-cuda", action="store_true", help="force CPU whisper")
     args = ap.parse_args()
+
+    # fail fast if the LLM brain isn't reachable, before the slow whisper pass
+    if not ensure_ollama():
+        sys.exit(
+            "Ollama not reachable on :11434 and couldn't be started.\n"
+            "Install it from https://ollama.com/download, then: ollama pull qwen3.6"
+        )
 
     source = args.input
     if is_url(source):

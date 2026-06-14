@@ -1,9 +1,48 @@
 """Pick viral clip ranges from the transcript using a local Ollama model."""
 import json
+import os
+import shutil
+import subprocess
+import time
 import urllib.error
 import urllib.request
 
 OLLAMA_URL = "http://localhost:11434/api/generate"
+OLLAMA_BASE = "http://localhost:11434"
+
+
+def ensure_ollama(timeout: int = 25) -> bool:
+    """Make sure the Ollama server is reachable; start it if it isn't.
+
+    Returns True if up (or successfully started). Called before transcription so
+    a stopped daemon fails fast instead of wasting a full whisper pass."""
+    def up() -> bool:
+        try:
+            urllib.request.urlopen(OLLAMA_BASE + "/api/version", timeout=2)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    if up():
+        return True
+    exe = shutil.which("ollama")
+    if not exe:
+        return False
+    print("[ollama] server down — starting it...")
+    flags = 0x08000000 if os.name == "nt" else 0
+    subprocess.Popen(
+        [exe, "serve"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=flags,
+    )
+    start = time.time()
+    while time.time() - start < timeout:
+        if up():
+            print("[ollama] server is up")
+            return True
+        time.sleep(1)
+    return False
 
 SYSTEM = """You are a world-class short-form video editor (TikTok, Reels, YouTube Shorts).
 You are given a timestamped transcript of a long video. Find the BEST self-contained

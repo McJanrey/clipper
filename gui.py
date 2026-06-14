@@ -41,7 +41,7 @@ PIP_PKGS = [
     "nvidia-cuda-runtime-cu12",
     "yt-dlp",
 ]
-APP_VERSION = "1.1.2"  # bump on every release so installs re-sync source + deps
+APP_VERSION = "1.1.3"  # bump on every release so installs re-sync source + deps
 STAMP = os.path.join(APPSRC, ".version")
 
 
