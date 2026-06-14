@@ -69,7 +69,7 @@ def _run_job(job_id: str, req: ClipReq):
     outdir = JOBS_DIR / job_id
     outdir.mkdir(parents=True, exist_ok=True)
     cmd = [
-        sys.executable, str(CLIP_PY), req.source,
+        sys.executable, "-u", str(CLIP_PY), req.source,
         "--clips", str(req.clips), "--model", req.model,
         "--llm-model", req.llm_model, "--out", str(outdir),
     ]
@@ -80,6 +80,7 @@ def _run_job(job_id: str, req: ClipReq):
 
     env = os.environ.copy()
     env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+    env["PYTHONUNBUFFERED"] = "1"  # stream child progress live instead of buffering
     try:
         p = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
