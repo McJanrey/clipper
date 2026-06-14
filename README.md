@@ -17,6 +17,14 @@ it's done.
 **Requirement:** [Ollama](https://ollama.com/download) installed with a model
 pulled (`ollama pull qwen3.6`) — that's the brain that picks the viral moments.
 
+### Web app (WayinVideo-style UI)
+The app ships a local web UI. In the desktop app click **🌐 Open Web App**, or run:
+```
+.venv\Scripts\python web/server.py     # opens http://localhost:8800
+```
+Paste a link → live progress → a gallery of vertical clips with viral scores,
+thumbnails, in-browser preview, and download. Backed by the same local pipeline.
+
 ### Build the app yourself
 ```
 powershell -ExecutionPolicy Bypass -File build.ps1

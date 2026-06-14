@@ -9,6 +9,9 @@ build/
 dist/
 installer_out/
 
+# local editor / preview config
+.claude/
+
 # bundled binaries (fetched at build time, not committed)
 vendor/
 

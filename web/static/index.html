@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Clipper — Discover, Create, Share</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+tailwind.config = {
+  theme: { extend: { colors: {
+    brand: { DEFAULT: '#1ee07a', dark: '#13c466', glow: '#1ee07a' },
+    ink: { 950:'#0a0b0d', 900:'#101216', 850:'#15181d', 800:'#1b1f26', 700:'#262b34' }
+  }}}
+}
+</script>
+<style>
+  body{background:#0a0b0d;color:#e7ecf0;font-family:ui-sans-serif,system-ui,'Segoe UI',sans-serif}
+  .glow{box-shadow:0 0 0 1px rgba(30,224,122,.35),0 0 28px rgba(30,224,122,.18)}
+  .card-hover{transition:.18s} .card-hover:hover{transform:translateY(-2px);background:#1b1f26;border-color:#2c3742}
+  .scroll::-webkit-scrollbar{width:8px} .scroll::-webkit-scrollbar-thumb{background:#262b34;border-radius:8px}
+  @keyframes spin{to{transform:rotate(360deg)}} .spin{animation:spin 1s linear infinite}
+</style>
+</head>
+<body class="min-h-screen">
+<div class="flex">
+
+  <!-- sidebar -->
+  <aside class="w-20 shrink-0 bg-ink-900 border-r border-ink-800 min-h-screen flex flex-col items-center py-5 gap-1 sticky top-0">
+    <div class="w-9 h-9 rounded-xl bg-brand grid place-items-center text-ink-950 font-black mb-4">C</div>
+    <nav class="flex flex-col gap-1 text-[10px] text-gray-400 w-full">
+      <a class="nav-item flex flex-col items-center gap-1 py-3 hover:text-brand" data-view="home">🏠<span>Home</span></a>
+      <a class="nav-item flex flex-col items-center gap-1 py-3 hover:text-brand" data-view="library">📚<span>Library</span></a>
+      <a class="nav-item flex flex-col items-center gap-1 py-3 hover:text-brand" data-view="home">⚙️<span>Settings</span></a>
+    </nav>
+  </aside>
+
+  <!-- main -->
+  <main class="flex-1 min-h-screen">
+    <header class="flex items-center justify-between px-8 py-4 border-b border-ink-850">
+      <div class="text-xl font-extrabold tracking-tight">Clipper<span class="text-brand">.</span></div>
+      <div class="flex items-center gap-3 text-sm">
+        <span class="px-2.5 py-1 rounded-full bg-ink-850 text-gray-400 text-xs">local · GPU</span>
+        <span class="px-3 py-1.5 rounded-full bg-brand text-ink-950 font-semibold text-xs">v1.3</span>
+      </div>
+    </header>
+
+    <!-- HOME -->
+    <section id="view-home" class="px-8 pb-24">
+      <div class="max-w-3xl mx-auto text-center pt-14">
+        <h1 class="text-5xl font-black text-brand drop-shadow">Discover, Create, Share</h1>
+        <p class="text-2xl font-semibold mt-2 text-gray-200">Turn long videos into viral clips</p>
+
+        <div class="mt-9">
+          <div class="flex items-center gap-2 bg-ink-850 rounded-full p-2 pl-6 glow">
+            <input id="source" type="text" placeholder="Paste a video link to get viral clips…"
+              class="flex-1 bg-transparent outline-none text-base placeholder-gray-500" />
+            <button id="go" class="w-12 h-12 rounded-full bg-brand hover:bg-brand-dark grid place-items-center text-ink-950 text-xl font-bold">→</button>
+          </div>
+          <div class="flex items-center justify-center gap-2 mt-4 text-sm">
+            <button class="src-btn px-4 py-2 rounded-lg bg-ink-850 hover:bg-ink-800 text-gray-300" data-hint="youtube">▶ YouTube Link</button>
+            <button class="src-btn px-4 py-2 rounded-lg bg-ink-850 hover:bg-ink-800 text-gray-300" data-hint="twitch">🎮 Twitch / Kick VOD</button>
+            <button id="opts-toggle" class="px-4 py-2 rounded-lg bg-ink-850 hover:bg-ink-800 text-gray-300">⚙ Options</button>
+          </div>
+
+          <!-- options -->
+          <div id="opts" class="hidden mt-4 bg-ink-850 rounded-xl p-4 text-sm text-left grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <label class="flex flex-col gap-1">Clips
+              <input id="o-clips" type="number" min="1" max="30" value="6" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
+            <label class="flex flex-col gap-1">Whisper
+              <select id="o-model" class="bg-ink-800 rounded px-2 py-1.5 outline-none">
+                <option>tiny</option><option selected>base</option><option>small</option><option>medium</option></select></label>
+            <label class="flex flex-col gap-1">LLM model
+              <input id="o-llm" type="text" value="llama3.1:8b" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
+            <div class="flex flex-col gap-2 justify-center">
+              <label class="flex items-center gap-2"><input id="o-nvenc" type="checkbox" class="accent-brand" /> GPU encode</label>
+              <label class="flex items-center gap-2"><input id="o-title" type="checkbox" checked class="accent-brand" /> Hook title</label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- tool grid -->
+      <div class="max-w-5xl mx-auto mt-12 grid grid-cols-3 sm:grid-cols-6 gap-3">
+        <!-- filled by JS -->
+        <template id="tool-tpl">
+          <button class="tool card-hover bg-ink-850 border border-ink-800 rounded-xl py-5 flex flex-col items-center gap-2 text-xs text-gray-300">
+            <span class="text-2xl"></span><span class="label"></span>
+          </button>
+        </template>
+        <div id="tools" class="contents"></div>
+      </div>
+
+      <!-- progress -->
+      <div id="progress" class="hidden max-w-2xl mx-auto mt-12 bg-ink-850 border border-ink-800 rounded-2xl p-6">
+        <div class="flex items-center gap-3">
+          <div class="w-5 h-5 rounded-full border-2 border-brand border-t-transparent spin"></div>
+          <span id="stage" class="font-semibold">Starting…</span>
+          <span id="pct" class="ml-auto text-gray-400 text-sm">0%</span>
+        </div>
+        <div class="h-2 bg-ink-800 rounded-full mt-4 overflow-hidden">
+          <div id="bar" class="h-full bg-brand transition-all duration-300" style="width:0%"></div>
+        </div>
+      </div>
+
+      <!-- results -->
+      <div id="results" class="hidden max-w-6xl mx-auto mt-14">
+        <h2 class="text-xl font-bold mb-1">Your clips</h2>
+        <p class="text-gray-500 text-sm mb-5">Ranked by viral score · tap to preview · download to post</p>
+        <div id="gallery" class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-4"></div>
+      </div>
+    </section>
+
+    <!-- LIBRARY (placeholder) -->
+    <section id="view-library" class="hidden px-8 py-14 text-center text-gray-500">
+      <p class="text-lg">Your generated clips live under <code class="text-brand">clips/web/</code>.</p>
+    </section>
+  </main>
+</div>
+
+<!-- video modal -->
+<div id="modal" class="hidden fixed inset-0 bg-black/80 z-50 grid place-items-center p-6" onclick="if(event.target===this)this.classList.add('hidden')">
+  <div class="bg-ink-900 rounded-2xl p-4 max-w-sm w-full">
+    <video id="player" controls class="w-full rounded-xl bg-black aspect-[9/16]"></video>
+    <div class="flex items-center justify-between mt-3">
+      <span id="m-title" class="font-semibold text-sm"></span>
+      <a id="m-dl" class="px-3 py-1.5 rounded-lg bg-brand text-ink-950 text-sm font-semibold" download>Download</a>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 bg-ink-800 border border-ink-700 px-4 py-2 rounded-lg text-sm z-50"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

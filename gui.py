@@ -40,8 +40,11 @@ PIP_PKGS = [
     "nvidia-cudnn-cu12",
     "nvidia-cuda-runtime-cu12",
     "yt-dlp",
+    "numpy",
+    "fastapi",
+    "uvicorn",
 ]
-APP_VERSION = "1.2.0"  # bump on every release so installs re-sync source + deps
+APP_VERSION = "1.3.0"  # bump on every release so installs re-sync source + deps
 STAMP = os.path.join(APPSRC, ".version")
 
 
@@ -114,10 +117,11 @@ def _stream(cmd, log, env=None):
 
 def _copy_app_source(log):
     os.makedirs(APPSRC, exist_ok=True)
-    dst_pkg = os.path.join(APPSRC, "clipper")
-    if os.path.isdir(dst_pkg):
-        shutil.rmtree(dst_pkg)
-    shutil.copytree(resource_path("clipper"), dst_pkg)
+    for sub in ("clipper", "web"):
+        dst = os.path.join(APPSRC, sub)
+        if os.path.isdir(dst):
+            shutil.rmtree(dst)
+        shutil.copytree(resource_path(sub), dst)
     shutil.copy2(resource_path("clip.py"), CLIP_PY)
     log("app source copied")
 
@@ -234,6 +238,8 @@ class ClipperGUI:
         bar.pack(fill="x", **pad)
         self.run_btn = ttk.Button(bar, text="Make Clips", command=self._on_run)
         self.run_btn.pack(side="left")
+        self.web_btn = ttk.Button(bar, text="🌐 Open Web App", command=self._open_web)
+        self.web_btn.pack(side="left", padx=6)
         self.setup_btn = ttk.Button(bar, text="Run First-Time Setup", command=self._on_setup)
         self.open_btn = ttk.Button(bar, text="Open Output Folder", command=self._open_out, state="disabled")
         self.open_btn.pack(side="right")
@@ -441,6 +447,23 @@ class ClipperGUI:
     def _open_out(self):
         if self.out_dir and os.path.isdir(self.out_dir):
             os.startfile(self.out_dir)  # noqa: S606
+
+    def _open_web(self):
+        if not runtime_ready():
+            messagebox.showwarning(APP, "Run first-time setup first.")
+            return
+        if getattr(self, "_web", None) and self._web.poll() is None:
+            os.startfile("http://localhost:8800")  # noqa: S606
+            return
+        server = os.path.join(APPSRC, "web", "server.py")
+        if not os.path.isfile(server):
+            messagebox.showerror(APP, "Web app not installed in this build.")
+            return
+        env = child_env()
+        env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+        self.log_line("starting web app at http://localhost:8800 …")
+        self._web = subprocess.Popen([PYEXE, server], env=env, creationflags=NO_WINDOW)
+        self.status.set("Web app running on :8800")
 
 
 def main():

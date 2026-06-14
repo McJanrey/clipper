@@ -41,4 +41,15 @@ def render_clip(video, words, clip, out_dir, index, nvenc=False, title=True):
     # cwd=out_dir so the subtitles filter sees subs.ass without a Windows colon path
     subprocess.run(cmd, cwd=out_dir, check=True, capture_output=True)
     os.remove(ass_path)
+
+    # poster thumbnail (~1s in) for the web gallery
+    poster = os.path.splitext(out_path)[0] + ".jpg"
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-ss", "1", "-i", out_path, "-frames:v", "1",
+             "-vf", "scale=405:720", poster],
+            check=True, capture_output=True,
+        )
+    except Exception:  # noqa: BLE001
+        pass
     return out_path

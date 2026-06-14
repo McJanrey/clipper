@@ -12,6 +12,7 @@ a = Analysis(
     binaries=[],
     datas=[
         ("clipper", "clipper"),
+        ("web", "web"),
         ("clip.py", "."),
         ("vendor/uv.exe", "vendor"),
     ],
