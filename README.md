@@ -70,8 +70,13 @@ Examples:
 
 ## Tuning notes
 - **Better transcription** → `--model small` or `medium` (slower, more accurate words).
-- **Better picks** → swap `--llm-model`. Thinking models (qwen3.6) auto-run with
-  `think:false`; any Ollama model works.
+- **Better picks** → swap `--llm-model`. **Use a model that fits your VRAM** —
+  big models (e.g. qwen3.6, 23GB) spill to CPU and time out on an 8GB card.
+  `llama3.1:8b` (default) and `qwen2.5-coder:7b` fit 8GB and are fast. Thinking
+  models auto-run with `think:false`; any Ollama model works.
+- **Hybrid detection** → clips come from two signals: the LLM reading the
+  transcript (spoken hooks) **and** audio-energy spikes (loud action / hype /
+  laughs with little speech). Catches both podcast-style and gaming moments.
 - **Caption look** lives in `clipper/captions.py` (font, size, colors, position
   via `MarginV`). Highlight color = `PrimaryColour`, idle = `SecondaryColour`.
 - **Crop** is static center (`clipper/render.py`). Swap the `crop` filter there

@@ -41,7 +41,7 @@ PIP_PKGS = [
     "nvidia-cuda-runtime-cu12",
     "yt-dlp",
 ]
-APP_VERSION = "1.1.3"  # bump on every release so installs re-sync source + deps
+APP_VERSION = "1.2.0"  # bump on every release so installs re-sync source + deps
 STAMP = os.path.join(APPSRC, ".version")
 
 
@@ -214,7 +214,7 @@ class ClipperGUI:
             state="readonly",
         ).grid(row=0, column=3, sticky="w")
         ttk.Label(opt, text="LLM model:").grid(row=0, column=4, sticky="w", padx=4)
-        self.llm = tk.StringVar(value="qwen3.6")
+        self.llm = tk.StringVar(value="llama3.1:8b")
         ttk.Entry(opt, textvariable=self.llm, width=14).grid(row=0, column=5, sticky="w")
         self.nvenc = tk.BooleanVar(value=False)
         ttk.Checkbutton(opt, text="GPU encode (nvenc)", variable=self.nvenc).grid(

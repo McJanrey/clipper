@@ -15,7 +15,8 @@ import sys
 import time
 
 from clipper.transcribe import transcribe
-from clipper.pick import pick_clips, ensure_ollama
+from clipper.pick import ensure_ollama
+from clipper.detect import detect_clips
 from clipper.render import render_clip
 from clipper.fetch import is_url, download
 
@@ -28,7 +29,8 @@ def main():
     ap.add_argument("--cookies-browser", default=None, help="browser for cookies (chrome/firefox/edge) for private content")
     ap.add_argument("--no-title", action="store_true", help="don't burn the hook title overlay")
     ap.add_argument("--model", default="base", help="whisper size: tiny|base|small|medium")
-    ap.add_argument("--llm-model", default="qwen3.6", help="ollama model for picking")
+    ap.add_argument("--llm-model", default="llama3.1:8b",
+                    help="ollama model for picking (must fit your VRAM; big models like qwen3.6 time out on 8GB)")
     ap.add_argument("--clips", type=int, default=6, help="max clips to produce")
     ap.add_argument("--min", type=int, default=18, help="min clip seconds")
     ap.add_argument("--max", type=int, default=60, help="max clip seconds")
@@ -59,16 +61,18 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
 
     t0 = time.time()
-    words, duration = transcribe(source, args.model, prefer_cuda=not args.no_cuda)
-    if not words:
-        sys.exit("no speech found")
+    words, duration, wav = transcribe(source, args.model, prefer_cuda=not args.no_cuda)
 
-    clips = pick_clips(
-        words, duration, model=args.llm_model, n=args.clips,
-        min_s=args.min, max_s=args.max,
-    )
+    try:
+        clips = detect_clips(
+            source, wav, words, duration, model=args.llm_model, n=args.clips,
+            min_s=args.min, max_s=args.max,
+        )
+    finally:
+        if wav and os.path.isfile(wav):
+            os.remove(wav)
     if not clips:
-        sys.exit("LLM found no clips — try a different --llm-model or longer video")
+        sys.exit("no clips found — try a different --llm-model or a longer video")
 
     print(f"\n[pick] {len(clips)} clips selected:")
     for c in clips:

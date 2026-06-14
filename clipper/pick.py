@@ -92,7 +92,7 @@ def _ask(model, transcript, min_s, max_s, temperature):
         "stream": False,
         "format": "json",
         "think": False,  # thinking models (qwen3.6) return empty JSON otherwise
-        "options": {"temperature": temperature, "num_ctx": 8192},
+        "options": {"temperature": temperature, "num_ctx": 6144},
     }
 
     def _call(body_dict):
@@ -120,10 +120,43 @@ def _ask(model, transcript, min_s, max_s, temperature):
     return data.get("clips", [])
 
 
+HYPE_TITLES = [
+    "INSANE MOMENT", "WAIT FOR IT", "NO WAY", "CAUGHT ON STREAM",
+    "ABSOLUTE CHAOS", "YOU HAD TO BE THERE", "THIS GOT WILD", "UNREAL",
+]
+
+
+def title_for(model, snippet: str, seed: int = 0, temperature: float = 0.6) -> str:
+    """Punchy title for an action clip. Uses qwen if there's enough speech context,
+    else falls back to a generic hype title."""
+    snippet = (snippet or "").strip()
+    if len(snippet.split()) < 5:
+        return HYPE_TITLES[seed % len(HYPE_TITLES)]
+    prompt = (
+        "Give ONE punchy 3-6 word viral title (CAPS ok, no quotes) for this clip "
+        'moment. Return JSON {"title":"..."} only.\n\n' + snippet[:600]
+    )
+    payload = {
+        "model": model, "prompt": prompt, "stream": False, "format": "json",
+        "think": False, "options": {"temperature": temperature, "num_ctx": 2048},
+    }
+    try:
+        req = urllib.request.Request(
+            OLLAMA_URL, data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=120) as r:
+            raw = json.loads(r.read()).get("response", "{}")
+        t = json.loads(raw).get("title", "").strip()
+        return t[:80] or HYPE_TITLES[seed % len(HYPE_TITLES)]
+    except Exception:  # noqa: BLE001
+        return HYPE_TITLES[seed % len(HYPE_TITLES)]
+
+
 def pick_clips(
     words,
     duration,
-    model="qwen3.6",
+    model="llama3.1:8b",
     n=6,
     min_s=18,
     max_s=60,

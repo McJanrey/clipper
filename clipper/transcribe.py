@@ -77,6 +77,6 @@ def transcribe(video_path: str, model_size: str = "base", prefer_cuda: bool = Tr
                 continue
             words.append({"start": float(w.start), "end": float(w.end), "word": txt})
 
-    os.remove(wav)
     print(f"[transcribe] {len(words)} words over {info.duration:.0f}s")
-    return words, float(info.duration)
+    # caller is responsible for deleting wav (reused for audio-energy detection)
+    return words, float(info.duration), wav
