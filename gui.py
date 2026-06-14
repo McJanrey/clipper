@@ -28,6 +28,7 @@ APPSRC = os.path.join(APPDATA, "app")
 TOOLS = os.path.join(APPDATA, "tools")
 PYEXE = os.path.join(RUNTIME, "Scripts", "python.exe")
 CLIP_PY = os.path.join(APPSRC, "clip.py")
+APP_PY = os.path.join(APPSRC, "app.py")
 
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 FFMPEG_ZIP = (
@@ -43,8 +44,9 @@ PIP_PKGS = [
     "numpy",
     "fastapi",
     "uvicorn",
+    "pywebview",
 ]
-APP_VERSION = "1.5.1"  # bump on every release so installs re-sync source + deps
+APP_VERSION = "1.6.0"  # bump on every release so installs re-sync source + deps
 STAMP = os.path.join(APPSRC, ".version")
 
 
@@ -123,6 +125,7 @@ def _copy_app_source(log):
             shutil.rmtree(dst)
         shutil.copytree(resource_path(sub), dst)
     shutil.copy2(resource_path("clip.py"), CLIP_PY)
+    shutil.copy2(resource_path("app.py"), APP_PY)
     log("app source copied")
 
 
@@ -238,7 +241,7 @@ class ClipperGUI:
         bar.pack(fill="x", **pad)
         self.run_btn = ttk.Button(bar, text="Make Clips", command=self._on_run)
         self.run_btn.pack(side="left")
-        self.web_btn = ttk.Button(bar, text="🌐 Open Web App", command=self._open_web)
+        self.web_btn = ttk.Button(bar, text="🚀 Open Clipper App", command=self._open_app)
         self.web_btn.pack(side="left", padx=6)
         self.setup_btn = ttk.Button(bar, text="Run First-Time Setup", command=self._on_setup)
         self.open_btn = ttk.Button(bar, text="Open Output Folder", command=self._open_out, state="disabled")
@@ -297,6 +300,7 @@ class ClipperGUI:
                 self._auto_sync()
             else:
                 self.status.set("Ready")
+                self.root.after(500, self._auto_open_once)
         else:
             self.status.set("First-time setup required")
             self.run_btn.configure(state="disabled")
@@ -310,12 +314,16 @@ class ClipperGUI:
         def work():
             try:
                 sync_after_update(self.uv, self.log_line)
-                self.root.after(0, lambda: self._set_busy(False, "Ready"))
             except Exception as e:  # noqa: BLE001
                 self.log_line(f"update failed: {e}")
-                self.root.after(0, lambda: self._set_busy(False, "Ready"))
+            self.root.after(0, lambda: self._set_busy(False, "Ready"))
+            self.root.after(500, self._auto_open_once)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _auto_open_once(self):
+        if not getattr(self, "_app", None):
+            self._open_app()
 
     # -- actions -----------------------------------------------------------
     def _on_setup(self):
@@ -448,22 +456,22 @@ class ClipperGUI:
         if self.out_dir and os.path.isdir(self.out_dir):
             os.startfile(self.out_dir)  # noqa: S606
 
-    def _open_web(self):
+    def _open_app(self):
         if not runtime_ready():
             messagebox.showwarning(APP, "Run first-time setup first.")
             return
-        if getattr(self, "_web", None) and self._web.poll() is None:
-            os.startfile("http://localhost:8800")  # noqa: S606
+        if getattr(self, "_app", None) and self._app.poll() is None:
+            self.status.set("Clipper app already open")
             return
-        server = os.path.join(APPSRC, "web", "server.py")
-        if not os.path.isfile(server):
-            messagebox.showerror(APP, "Web app not installed in this build.")
+        if not os.path.isfile(APP_PY):
+            messagebox.showerror(APP, "App not installed in this build.")
             return
         env = child_env()
         env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
-        self.log_line("starting web app at http://localhost:8800 …")
-        self._web = subprocess.Popen([PYEXE, server], env=env, creationflags=NO_WINDOW)
-        self.status.set("Web app running on :8800")
+        self.log_line("launching Clipper app (native window)…")
+        self.status.set("Starting Clipper app…")
+        self._app = subprocess.Popen([PYEXE, APP_PY], cwd=APPSRC, env=env,
+                                     creationflags=NO_WINDOW)
 
 
 def main():

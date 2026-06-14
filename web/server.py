@@ -14,10 +14,17 @@ import time
 import uuid
 from pathlib import Path
 
+import webbrowser
+
+# allow `import clipper` when run as `python web/server.py`
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+from clipper.version import VERSION, REPO
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
@@ -214,6 +221,48 @@ def video_info(url: str):
         return {"title": title, "duration": dur, "thumbnail": thumb, "uploader": up}
     except Exception as e:  # noqa: BLE001
         return {"title": "", "duration": 0, "thumbnail": "", "uploader": "", "error": str(e)}
+
+
+_ver_cache = {"latest": None, "t": 0.0}
+
+
+def _ver_tuple(v):
+    try:
+        return tuple(int(x) for x in str(v).lstrip("v").split(".")[:3])
+    except Exception:  # noqa: BLE001
+        return (0,)
+
+
+def _github_latest():
+    """Latest release tag via the user's authed gh CLI (repo is private)."""
+    if time.time() - _ver_cache["t"] < 1800 and _ver_cache["latest"]:
+        return _ver_cache["latest"]
+    try:
+        out = subprocess.run(
+            ["gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name"],
+            capture_output=True, text=True, timeout=12, creationflags=NO_WINDOW,
+        )
+        tag = out.stdout.strip().lstrip("v")
+        if tag:
+            _ver_cache.update(latest=tag, t=time.time())
+            return tag
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+@app.get("/api/version")
+def version():
+    latest = _github_latest()
+    update = bool(latest and _ver_tuple(latest) > _ver_tuple(VERSION))
+    return {"current": VERSION, "latest": latest, "update": update}
+
+
+@app.get("/api/open-release")
+def open_release():
+    url = f"https://github.com/{REPO}/releases/latest"
+    webbrowser.open(url)
+    return {"opened": url}
 
 
 @app.get("/api/library")

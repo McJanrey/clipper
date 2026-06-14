@@ -255,6 +255,25 @@ async function openLibJob(m) {
 }
 $("#lib-back").onclick = () => { $("#lib-clips").classList.add("hidden"); $("#lib-grid").classList.remove("hidden"); };
 
+// version + update banner
+(async () => {
+  try {
+    const v = await (await fetch("/api/version")).json();
+    const ver = $("#ver");
+    ver.textContent = `v${v.current}`;
+    if (v.update) {
+      ver.title = `Update available: v${v.latest}`;
+      ver.classList.remove("bg-brand", "text-ink-950");
+      ver.classList.add("bg-yellow-500", "text-ink-950");
+      $("#update-text").textContent = `New version v${v.latest} available — you're on v${v.current}`;
+      $("#update-banner").classList.remove("hidden");
+      $("#update-btn").onclick = () => { fetch("/api/open-release"); toast("Opening the download page…"); };
+    } else {
+      ver.title = v.latest ? "Up to date" : "Version check unavailable";
+    }
+  } catch {}
+})();
+
 function openModal(video, title) {
   $("#player").src = video;
   $("#m-title").textContent = title;

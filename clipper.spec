@@ -14,6 +14,7 @@ a = Analysis(
         ("clipper", "clipper"),
         ("web", "web"),
         ("clip.py", "."),
+        ("app.py", "."),
         ("vendor/uv.exe", "vendor"),
     ],
     hiddenimports=[],

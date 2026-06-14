@@ -36,11 +36,15 @@ tailwind.config = {
 
   <!-- main -->
   <main class="flex-1 min-h-screen">
+    <div id="update-banner" class="hidden bg-brand text-ink-950 text-sm font-semibold px-8 py-2.5 flex items-center justify-center gap-3">
+      <span>🎉</span><span id="update-text">A new update is available</span>
+      <button id="update-btn" class="px-3 py-1 rounded-md bg-ink-950 text-brand hover:opacity-90">Download update</button>
+    </div>
     <header class="flex items-center justify-between px-8 py-4 border-b border-ink-850">
       <div class="text-xl font-extrabold tracking-tight">Clipper<span class="text-brand">.</span></div>
       <div class="flex items-center gap-3 text-sm">
         <span class="px-2.5 py-1 rounded-full bg-ink-850 text-gray-400 text-xs">local · GPU</span>
-        <span class="px-3 py-1.5 rounded-full bg-brand text-ink-950 font-semibold text-xs">v1.3</span>
+        <span id="ver" title="" class="px-3 py-1.5 rounded-full bg-brand text-ink-950 font-semibold text-xs">v…</span>
       </div>
     </header>
 

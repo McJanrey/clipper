@@ -3,7 +3,7 @@
 ; Build: iscc installer.iss   (run build.ps1 to do everything)
 
 #define MyApp "Clipper"
-#define MyVer "1.5.1"
+#define MyVer "1.6.0"
 #define MyPublisher "McJanrey"
 #define MyExe "Clipper.exe"
 

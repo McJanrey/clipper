@@ -1,0 +1,1 @@
+"""Clipper web app package."""
