@@ -191,6 +191,30 @@ def title_for(model, snippet: str, seed: int = 0, temperature: float = 0.6) -> s
         return HYPE_TITLES[seed % len(HYPE_TITLES)]
 
 
+def summarize(model, text, temperature=0.4):
+    """Return a list of short summary bullets for a transcript via Ollama."""
+    prompt = (
+        "Summarize this video transcript into 5 short, punchy bullet points "
+        "covering what it's about and the key moments. "
+        'Return STRICT JSON only: {"summary":["...","..."]}\n\n' + text[:8000]
+    )
+    payload = {
+        "model": model, "prompt": prompt, "stream": False, "format": "json",
+        "think": False, "options": {"temperature": temperature, "num_ctx": 8192},
+    }
+    try:
+        req = urllib.request.Request(
+            OLLAMA_URL, data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=180) as r:
+            raw = json.loads(r.read()).get("response", "{}")
+        out = json.loads(raw).get("summary", [])
+        return [str(x).strip() for x in out if str(x).strip()][:8]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def pick_clips(
     words,
     duration,

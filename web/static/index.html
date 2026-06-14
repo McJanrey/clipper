@@ -212,10 +212,22 @@ tailwind.config = {
       <label class="flex items-center gap-2"><input id="ed-nvenc" type="checkbox" checked class="accent-brand" /> GPU encode</label>
       <div class="flex gap-2 pt-1">
         <button id="ed-render" class="px-4 py-2 rounded-lg bg-brand text-ink-950 font-semibold">Re-render</button>
+        <button id="ed-hook" class="px-4 py-2 rounded-lg bg-ink-800">✨ Hook</button>
         <button onclick="document.querySelector('#editor').classList.add('hidden')" class="px-4 py-2 rounded-lg bg-ink-800">Close</button>
       </div>
       <p id="ed-status" class="text-xs text-gray-400"></p>
     </div>
+  </div>
+</div>
+
+<!-- generic panel (transcript / summary / find) -->
+<div id="panel" class="hidden fixed inset-0 bg-black/80 z-50 grid place-items-center p-6" onclick="if(event.target===this)this.classList.add('hidden')">
+  <div class="bg-ink-900 rounded-2xl p-5 max-w-2xl w-full max-h-[82vh] flex flex-col">
+    <div class="flex items-center justify-between mb-3 gap-3">
+      <h3 id="panel-title" class="font-bold text-lg"></h3>
+      <div id="panel-actions" class="flex gap-2 text-sm"></div>
+    </div>
+    <div id="panel-body" class="overflow-auto text-sm text-gray-200 scroll leading-relaxed"></div>
   </div>
 </div>
 

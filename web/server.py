@@ -20,7 +20,9 @@ import webbrowser
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from fastapi import FastAPI
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse, JSONResponse, PlainTextResponse, StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -282,6 +284,92 @@ def transcript(job_id: str):
         d = json.loads(tj.read_text(encoding="utf-8"))
         return {"duration": d.get("duration", 0), "words": d.get("words", [])}
     return JSONResponse({"error": "no transcript for this job"}, status_code=404)
+
+
+class JobReq(BaseModel):
+    job_id: str
+
+
+class HookReq(BaseModel):
+    job_id: str
+    start: float = 0.0
+    end: float = 0.0
+
+
+class FindReq(BaseModel):
+    job_id: str
+    query: str
+
+
+def _load_words(job_id: str):
+    outdir = _safe_under(JOBS_DIR, job_id)
+    tj = outdir / "transcript.json" if outdir else None
+    if tj and tj.exists():
+        try:
+            d = json.loads(tj.read_text(encoding="utf-8"))
+            return d.get("words", []), float(d.get("duration", 0) or 0)
+        except (ValueError, OSError):
+            return None, 0
+    return None, 0
+
+
+@app.get("/api/clip/{job_id}/srt")
+def clip_srt(job_id: str):
+    from clipper.subtitles import to_srt
+    words, _ = _load_words(job_id)
+    if words is None:
+        return JSONResponse({"error": "no transcript"}, status_code=404)
+    return PlainTextResponse(to_srt(words), headers={
+        "Content-Disposition": f'attachment; filename="{os.path.basename(job_id)}.srt"'})
+
+
+@app.get("/api/clip/{job_id}/txt")
+def clip_txt(job_id: str):
+    from clipper.subtitles import to_txt
+    words, _ = _load_words(job_id)
+    if words is None:
+        return JSONResponse({"error": "no transcript"}, status_code=404)
+    return PlainTextResponse(to_txt(words), headers={
+        "Content-Disposition": f'attachment; filename="{os.path.basename(job_id)}.txt"'})
+
+
+@app.post("/api/summary")
+def summary(req: JobReq):
+    from clipper.subtitles import to_txt
+    from clipper.pick import summarize
+    words, _ = _load_words(req.job_id)
+    if not words:
+        return JSONResponse({"error": "no transcript"}, status_code=404)
+    return {"summary": summarize("llama3.1:8b", to_txt(words))}
+
+
+@app.post("/api/hook")
+def hook(req: HookReq):
+    from clipper.pick import title_for
+    words, _ = _load_words(req.job_id)
+    if words is None:
+        return JSONResponse({"error": "no transcript"}, status_code=404)
+    # overlap (not full-containment) so boundary words aren't dropped
+    snippet = " ".join(
+        w["word"] for w in words if w["start"] < req.end and w["end"] > req.start)
+    return {"title": title_for("llama3.1:8b", snippet, seed=int(req.start))}
+
+
+@app.post("/api/find")
+def find(req: FindReq):
+    from clipper.subtitles import _group
+    words, _ = _load_words(req.job_id)
+    if not words:
+        return JSONResponse({"error": "no transcript"}, status_code=404)
+    q = req.query.lower().strip()
+    if not q:
+        return {"results": []}
+    res = []
+    for grp in _group(words, max_words=14):
+        text = " ".join(w["word"] for w in grp)
+        if q in text.lower():
+            res.append({"start": grp[0]["start"], "end": grp[-1]["end"], "text": text})
+    return {"results": res[:40]}
 
 
 @app.post("/api/edit")

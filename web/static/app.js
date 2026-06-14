@@ -24,6 +24,7 @@ const CAPTIONS = [
 ];
 let captionStyle = "karaoke";
 let lastInfo = {};
+let curJob = null;  // last processed/opened video — what the tool cards act on
 
 // tool grid
 const tpl = $("#tool-tpl");
@@ -34,12 +35,9 @@ TOOLS.forEach((t) => {
   node.querySelector(".label").textContent = t.label;
   if (t.active) { btn.classList.add("border-brand"); btn.querySelector(".label").classList.add("text-brand"); }
   btn.onclick = () => {
-    if (t.active) { $("#source").focus(); $("#source").scrollIntoView({ behavior: "smooth", block: "center" }); }
-    else if (t.label === "Video Editor") {
-      const has = $("#gallery").children.length;
-      toast(has ? "Hit ✏️ Edit on any clip below to open the editor" : "Make clips first, then Edit any of them");
-      if (has) $("#results").scrollIntoView({ behavior: "smooth" });
-    } else toast(`${t.label} — coming soon`);
+    if (t.active) { $("#source").focus(); $("#source").scrollIntoView({ behavior: "smooth", block: "center" }); return; }
+    const fn = TOOL_FN[t.label];
+    if (fn) fn(); else toast(`${t.label} — coming soon`);
   };
   $("#tools").appendChild(node);
 });
@@ -192,6 +190,7 @@ async function finish(id, status) {
     return;
   }
   setTimeout(() => $("#progress").classList.add("hidden"), 600);
+  curJob = id;
   renderInto($("#gallery"), id, job.clips);
   $("#results").classList.remove("hidden");
   $("#results").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -235,7 +234,8 @@ let edCtx = { id: null, gallery: null };
 })();
 
 function openEditor(id, c, gallery) {
-  edCtx = { id, gallery };
+  edCtx = { id, gallery, clip: c };
+  curJob = id;
   $("#ed-player").src = `/clips/${id}/${encodeURIComponent(c.file)}`;
   $("#ed-title").value = c.title || "";
   $("#ed-start").value = (c.start ?? 0).toFixed(1);
@@ -306,6 +306,7 @@ async function loadLibrary() {
 }
 async function openLibJob(m) {
   if (!m.clip_count) { toast(m.status === "done" ? "No clips in this video" : `Still ${m.status}…`); return; }
+  curJob = m.id;
   const job = await (await fetch(`/api/jobs/${m.id}`)).json();
   $("#lib-title").textContent = m.title;
   renderInto($("#lib-gallery"), m.id, job.clips || []);
@@ -332,6 +333,92 @@ $("#lib-back").onclick = () => { $("#lib-clips").classList.add("hidden"); $("#li
     }
   } catch {}
 })();
+
+// ---- transcript-backed tools ----
+function showPanel(title, bodyHTML, actionsHTML = "") {
+  $("#panel-title").textContent = title;
+  $("#panel-actions").innerHTML = actionsHTML;
+  $("#panel-body").innerHTML = bodyHTML;
+  $("#panel").classList.remove("hidden");
+}
+function needJob() {
+  if (!curJob) { toast("Make or open a video first"); return false; }
+  return true;
+}
+
+async function openTranscript() {
+  if (!needJob()) return;
+  showPanel("Transcript", `<p class="text-gray-500">Loading…</p>`);
+  const r = await fetch(`/api/clip/${curJob}/txt`);
+  if (!r.ok) { showPanel("Transcript", `<p class="text-gray-500">No transcript — re-make this video (older job).</p>`); return; }
+  const txt = await r.text();
+  const actions = `
+    <a href="/api/clip/${curJob}/srt" class="px-3 py-1.5 rounded bg-ink-800 hover:bg-brand hover:text-ink-950">Download .srt</a>
+    <a href="/api/clip/${curJob}/txt" class="px-3 py-1.5 rounded bg-ink-800 hover:bg-brand hover:text-ink-950">Download .txt</a>`;
+  showPanel("Transcript", `<p class="whitespace-pre-wrap">${esc(txt)}</p>`, actions);
+}
+
+function dlSubs() {
+  if (!needJob()) return;
+  window.location = `/api/clip/${curJob}/srt`;
+  toast("Downloading subtitles (.srt)…");
+}
+
+async function openSummary() {
+  if (!needJob()) return;
+  showPanel("Video Summary", `<p class="text-gray-500">Summarizing… (a few seconds)</p>`);
+  try {
+    const d = await (await fetch("/api/summary", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ job_id: curJob }) })).json();
+    if (!d.summary || !d.summary.length) { showPanel("Video Summary", `<p class="text-gray-500">Couldn't summarize (no transcript or model busy).</p>`); return; }
+    showPanel("Video Summary", `<ul class="list-disc pl-5 space-y-2">${d.summary.map((b) => `<li>${esc(b)}</li>`).join("")}</ul>`);
+  } catch { showPanel("Video Summary", `<p class="text-gray-500">Summary failed.</p>`); }
+}
+
+function openFind() {
+  if (!needJob()) return;
+  showPanel("Find Moments",
+    `<input id="find-q" placeholder="Search what was said… (e.g. money, lie, job)" class="w-full bg-ink-800 rounded px-3 py-2 outline-none mb-3" />
+     <div id="find-res" class="space-y-2"></div>`);
+  const run = async () => {
+    const q = $("#find-q").value.trim();
+    if (!q) { $("#find-res").innerHTML = ""; return; }
+    const d = await (await fetch("/api/find", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ job_id: curJob, query: q }) })).json();
+    const res = d.results || [];
+    $("#find-res").innerHTML = res.length
+      ? res.map((m) => `<button class="find-hit block w-full text-left bg-ink-850 hover:bg-ink-800 rounded p-2" data-s="${+m.start}" data-e="${+m.end}"><span class="text-brand text-xs">${fmtDur(Math.round(m.start))}</span> ${esc(m.text)}</button>`).join("")
+      : `<p class="text-gray-500">No matches.</p>`;
+    document.querySelectorAll(".find-hit").forEach((b) => b.onclick = () => {
+      $("#panel").classList.add("hidden");
+      openEditor(curJob, { file: "", start: +b.dataset.s, end: Math.min(+b.dataset.s + 30, +b.dataset.e + 25), title: "" }, $("#gallery"));
+    });
+  };
+  $("#find-q").oninput = run;
+  $("#find-q").focus();
+}
+
+const TOOL_FN = {
+  "Transcripts": openTranscript,
+  "AI Subtitles": dlSubs,
+  "Video Summary": openSummary,
+  "Find Moments": openFind,
+  "AI Hook": () => toast("Open a clip → ✏️ Edit → ✨ Hook to regenerate the title"),
+  "Video Editor": () => {
+    const has = $("#gallery").children.length;
+    toast(has ? "Hit ✏️ Edit on any clip below" : "Make clips first, then Edit any of them");
+    if (has) $("#results").scrollIntoView({ behavior: "smooth" });
+  },
+};
+
+// editor: regenerate hook title
+$("#ed-hook").onclick = async () => {
+  $("#ed-status").textContent = "Generating hook…";
+  try {
+    const d = await (await fetch("/api/hook", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ job_id: edCtx.id, start: parseFloat($("#ed-start").value) || 0, end: parseFloat($("#ed-end").value) || 0 }) })).json();
+    if (d.title) { $("#ed-title").value = d.title; $("#ed-status").textContent = "New hook ready — Re-render to apply."; }
+    else $("#ed-status").textContent = "Couldn't generate a hook.";
+  } catch { $("#ed-status").textContent = "Hook failed."; }
+};
 
 function openModal(video, title) {
   $("#player").src = video;
