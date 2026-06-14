@@ -79,9 +79,16 @@ def _lines(words, max_words=12, max_gap=1.2):
     ]
 
 
-def _ask(model, transcript, min_s, max_s, temperature):
+def _ask(model, transcript, min_s, max_s, temperature, extra_prompt=None):
+    focus = ""
+    if extra_prompt:
+        focus = (
+            f"\n\nMOST IMPORTANT — the user specifically wants: {extra_prompt}\n"
+            "Prioritize moments matching that request and score them higher."
+        )
     prompt = (
         SYSTEM.format(min_s=min_s, max_s=max_s)
+        + focus
         + "\n\nTRANSCRIPT:\n"
         + transcript
         + "\n\nReturn the JSON now."
@@ -162,6 +169,7 @@ def pick_clips(
     max_s=60,
     window_s=600,
     temperature=0.4,
+    extra_prompt=None,
 ):
     """Return up to n clip dicts sorted by score, clamped to valid ranges."""
     # window long videos so the transcript fits comfortably in context
@@ -179,7 +187,7 @@ def pick_clips(
         print(f"[pick] window {i + 1}/{len(windows)} ({len(chunk)} words) -> {model}")
         transcript = "\n".join(_lines(chunk))
         try:
-            raw.extend(_ask(model, transcript, min_s, max_s, temperature))
+            raw.extend(_ask(model, transcript, min_s, max_s, temperature, extra_prompt))
         except Exception as e:  # noqa: BLE001
             print(f"[pick] window {i + 1} failed: {e}")
 

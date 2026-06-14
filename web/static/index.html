@@ -63,17 +63,58 @@ tailwind.config = {
           </div>
 
           <!-- options -->
-          <div id="opts" class="hidden mt-4 bg-ink-850 rounded-xl p-4 text-sm text-left grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <label class="flex flex-col gap-1">Clips
-              <input id="o-clips" type="number" min="1" max="30" value="6" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
-            <label class="flex flex-col gap-1">Whisper
-              <select id="o-model" class="bg-ink-800 rounded px-2 py-1.5 outline-none">
-                <option>tiny</option><option selected>base</option><option>small</option><option>medium</option></select></label>
-            <label class="flex flex-col gap-1">LLM model
-              <input id="o-llm" type="text" value="llama3.1:8b" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
-            <div class="flex flex-col gap-2 justify-center">
-              <label class="flex items-center gap-2"><input id="o-nvenc" type="checkbox" class="accent-brand" /> GPU encode</label>
-              <label class="flex items-center gap-2"><input id="o-title" type="checkbox" checked class="accent-brand" /> Hook title</label>
+          <div id="opts" class="hidden mt-4 bg-ink-850 rounded-xl p-5 text-sm text-left space-y-4">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <label class="flex flex-col gap-1">Clips
+                <input id="o-clips" type="number" min="1" max="30" value="6" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
+              <label class="flex flex-col gap-1">Clip length
+                <select id="o-length" class="bg-ink-800 rounded px-2 py-1.5 outline-none">
+                  <option value="15,30">15–30s</option>
+                  <option value="18,60" selected>30–60s</option>
+                  <option value="60,90">60–90s</option>
+                  <option value="8,120">Auto (any)</option></select></label>
+              <label class="flex flex-col gap-1">Whisper
+                <select id="o-model" class="bg-ink-800 rounded px-2 py-1.5 outline-none">
+                  <option>tiny</option><option selected>base</option><option>small</option><option>medium</option></select></label>
+              <label class="flex flex-col gap-1">LLM model
+                <input id="o-llm" type="text" value="llama3.1:8b" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
+            </div>
+
+            <div>
+              <div class="text-gray-400 mb-2">Caption style</div>
+              <div id="captions" class="flex gap-2 flex-wrap"></div>
+            </div>
+
+            <label class="flex flex-col gap-1">Include specific moments <span class="text-gray-500 text-xs">(optional prompt to steer the AI)</span>
+              <input id="o-prompt" type="text" placeholder="e.g. funniest moments, biggest arguments, money tips" class="bg-ink-800 rounded px-3 py-2 outline-none" /></label>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 items-end">
+              <label class="flex flex-col gap-1">Process from <span class="text-gray-500 text-xs">(URL, optional)</span>
+                <input id="o-from" type="text" placeholder="00:00" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
+              <label class="flex flex-col gap-1">to
+                <input id="o-to" type="text" placeholder="e.g. 20:00" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
+              <label class="flex flex-col gap-1">Language
+                <select id="o-lang" class="bg-ink-800 rounded px-2 py-1.5 outline-none text-gray-400">
+                  <option>Auto / No translation</option></select></label>
+              <div class="flex flex-col gap-2">
+                <label class="flex items-center gap-2"><input id="o-nvenc" type="checkbox" checked class="accent-brand" /> GPU encode</label>
+                <label class="flex items-center gap-2"><input id="o-title" type="checkbox" checked class="accent-brand" /> Hook title</label>
+              </div>
+            </div>
+          </div>
+
+          <!-- video preview card -->
+          <div id="preview" class="hidden mt-6 bg-ink-850 border border-ink-800 rounded-2xl p-4 flex items-center gap-4 text-left max-w-xl mx-auto">
+            <div class="relative shrink-0">
+              <img id="pv-thumb" class="w-40 h-24 object-cover rounded-lg bg-ink-800" />
+              <span id="pv-dur" class="absolute bottom-1 right-1 bg-black/80 text-[11px] px-1.5 rounded">--:--</span>
+              <div id="pv-overlay" class="hidden absolute inset-0 rounded-lg bg-black/55 grid place-items-center text-center">
+                <div><div id="pv-pct" class="text-brand font-bold text-lg">0%</div><div id="pv-eta" class="text-[11px] text-gray-300"></div></div>
+              </div>
+            </div>
+            <div class="min-w-0">
+              <p id="pv-title" class="font-semibold leading-snug line-clamp-2">…</p>
+              <p id="pv-up" class="text-gray-500 text-xs mt-1"></p>
             </div>
           </div>
         </div>
@@ -95,7 +136,8 @@ tailwind.config = {
         <div class="flex items-center gap-3">
           <div class="w-5 h-5 rounded-full border-2 border-brand border-t-transparent spin"></div>
           <span id="stage" class="font-semibold">Starting…</span>
-          <span id="pct" class="ml-auto text-gray-400 text-sm">0%</span>
+          <span id="eta" class="ml-auto text-gray-500 text-xs"></span>
+          <span id="pct" class="ml-3 text-gray-400 text-sm">0%</span>
         </div>
         <div class="h-2 bg-ink-800 rounded-full mt-4 overflow-hidden">
           <div id="bar" class="h-full bg-brand transition-all duration-300" style="width:0%"></div>

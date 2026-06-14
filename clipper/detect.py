@@ -38,10 +38,10 @@ def _action_clips(wav, words, duration, model, min_s, max_s):
 
 
 def detect_clips(video, wav, words, duration, model="llama3.1:8b", n=6,
-                 min_s=18, max_s=60):
+                 min_s=18, max_s=60, extra_prompt=None):
     """Return up to n clips mixing speech-driven and action-driven moments."""
     speech = pick_clips(words, duration, model=model, n=n,
-                        min_s=min_s, max_s=max_s)
+                        min_s=min_s, max_s=max_s, extra_prompt=extra_prompt)
     for c in speech:
         c["source"] = "speech"
 

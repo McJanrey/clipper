@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -36,6 +37,11 @@ class ClipReq(BaseModel):
     llm_model: str = "llama3.1:8b"
     nvenc: bool = False
     title: bool = True
+    min_s: int = 18
+    max_s: int = 60
+    section: str | None = None
+    prompt: str | None = None
+    caption_style: str = "karaoke"
 
 
 def _update_stage(line: str, job: dict):
@@ -61,7 +67,12 @@ def _update_stage(line: str, job: dict):
         return
     if st:
         job["stage"], job["pct"] = st, pct
-        job["events"].append({"stage": st, "pct": pct, "status": "running"})
+        eta = 0
+        elapsed = time.time() - job.get("t0", time.time())
+        if pct > 4:
+            eta = int(elapsed * (100 - pct) / pct)
+        job["eta"] = eta
+        job["events"].append({"stage": st, "pct": pct, "eta": eta, "status": "running"})
 
 
 def _run_job(job_id: str, req: ClipReq):
@@ -72,11 +83,17 @@ def _run_job(job_id: str, req: ClipReq):
         sys.executable, "-u", str(CLIP_PY), req.source,
         "--clips", str(req.clips), "--model", req.model,
         "--llm-model", req.llm_model, "--out", str(outdir),
+        "--min", str(req.min_s), "--max", str(req.max_s),
+        "--caption-style", req.caption_style,
     ]
     if req.nvenc:
         cmd.append("--nvenc")
     if not req.title:
         cmd.append("--no-title")
+    if req.section:
+        cmd += ["--section", req.section]
+    if req.prompt:
+        cmd += ["--prompt", req.prompt]
 
     env = os.environ.copy()
     env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
@@ -108,11 +125,32 @@ def _run_job(job_id: str, req: ClipReq):
 def start_clip(req: ClipReq):
     jid = uuid.uuid4().hex[:8]
     JOBS[jid] = {
-        "status": "running", "stage": "Queued", "pct": 0,
+        "status": "running", "stage": "Queued", "pct": 0, "eta": 0,
         "events": [], "clips": [], "total": req.clips, "rendered": 0,
+        "t0": time.time(),
     }
     threading.Thread(target=_run_job, args=(jid, req), daemon=True).start()
     return {"id": jid}
+
+
+@app.get("/api/info")
+def video_info(url: str):
+    """Fetch lightweight metadata for the preview card (title/thumb/duration)."""
+    if not url.lower().startswith(("http://", "https://", "www.")):
+        return {"title": os.path.basename(url), "duration": 0,
+                "thumbnail": "", "uploader": "local file"}
+    try:
+        out = subprocess.run(
+            [sys.executable, "-m", "yt_dlp", "--no-warnings", "--no-playlist",
+             "--print", "%(title)s\n%(duration)s\n%(thumbnail)s\n%(uploader)s", url],
+            capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW,
+        )
+        parts = (out.stdout.strip().splitlines() + ["", "0", "", ""])[:4]
+        title, dur, thumb, up = parts
+        dur = int(float(dur)) if dur.replace(".", "").isdigit() else 0
+        return {"title": title, "duration": dur, "thumbnail": thumb, "uploader": up}
+    except Exception as e:  # noqa: BLE001
+        return {"title": "", "duration": 0, "thumbnail": "", "uploader": "", "error": str(e)}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -120,8 +158,8 @@ def job_status(job_id: str):
     job = JOBS.get(job_id)
     if not job:
         return JSONResponse({"error": "not found"}, status_code=404)
-    return {"status": job["status"], "stage": job["stage"],
-            "pct": job["pct"], "clips": job["clips"]}
+    return {"status": job["status"], "stage": job["stage"], "pct": job["pct"],
+            "eta": job.get("eta", 0), "clips": job["clips"]}
 
 
 @app.get("/api/events/{job_id}")

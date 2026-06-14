@@ -28,6 +28,9 @@ def main():
     ap.add_argument("--section", default=None, help="trim URL download to mm:ss-mm:ss")
     ap.add_argument("--cookies-browser", default=None, help="browser for cookies (chrome/firefox/edge) for private content")
     ap.add_argument("--no-title", action="store_true", help="don't burn the hook title overlay")
+    ap.add_argument("--prompt", default=None, help="steer picking, e.g. 'funniest moments'")
+    ap.add_argument("--caption-style", default="karaoke",
+                    help="karaoke|beasty|pod|bounce|fire")
     ap.add_argument("--model", default="base", help="whisper size: tiny|base|small|medium")
     ap.add_argument("--llm-model", default="llama3.1:8b",
                     help="ollama model for picking (must fit your VRAM; big models like qwen3.6 time out on 8GB)")
@@ -66,7 +69,7 @@ def main():
     try:
         clips = detect_clips(
             source, wav, words, duration, model=args.llm_model, n=args.clips,
-            min_s=args.min, max_s=args.max,
+            min_s=args.min, max_s=args.max, extra_prompt=args.prompt,
         )
     finally:
         if wav and os.path.isfile(wav):
@@ -82,7 +85,8 @@ def main():
     for i, c in enumerate(clips, 1):
         try:
             p = render_clip(source, words, c, out_dir, i,
-                            nvenc=args.nvenc, title=not args.no_title)
+                            nvenc=args.nvenc, title=not args.no_title,
+                            caption_style=args.caption_style)
             results.append({**c, "file": os.path.basename(p)})
         except Exception as e:  # noqa: BLE001
             print(f"[render] clip {i} failed: {e}")
