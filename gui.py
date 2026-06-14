@@ -38,6 +38,7 @@ PIP_PKGS = [
     "nvidia-cublas-cu12",
     "nvidia-cudnn-cu12",
     "nvidia-cuda-runtime-cu12",
+    "yt-dlp",
 ]
 
 
@@ -155,12 +156,16 @@ class ClipperGUI:
 
         top = ttk.Frame(self.root)
         top.pack(fill="x", **pad)
-        ttk.Label(top, text="Video file:").grid(row=0, column=0, sticky="w")
+        ttk.Label(top, text="Video file or URL:").grid(row=0, column=0, sticky="w")
         self.src = tk.StringVar()
         ttk.Entry(top, textvariable=self.src, width=60).grid(
             row=0, column=1, sticky="ew", padx=4
         )
         ttk.Button(top, text="Browse…", command=self._browse).grid(row=0, column=2)
+        ttk.Label(
+            top, text="Paste a YouTube / Twitch / TikTok link, or browse to a file.",
+            foreground="#7a8694",
+        ).grid(row=1, column=1, sticky="w", padx=4)
         top.columnconfigure(1, weight=1)
 
         opt = ttk.LabelFrame(self.root, text="Options")
@@ -185,6 +190,15 @@ class ClipperGUI:
         self.nvenc = tk.BooleanVar(value=False)
         ttk.Checkbutton(opt, text="GPU encode (nvenc)", variable=self.nvenc).grid(
             row=0, column=6, sticky="w", padx=8
+        )
+
+        ttk.Label(opt, text="Trim (URL):").grid(row=1, column=0, sticky="w", padx=4, pady=4)
+        self.trim = tk.StringVar()
+        ttk.Entry(opt, textvariable=self.trim, width=18).grid(row=1, column=1, columnspan=2, sticky="w")
+        ttk.Label(opt, text="mm:ss-mm:ss", foreground="#7a8694").grid(row=1, column=3, sticky="w")
+        self.title_on = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opt, text="Burn hook title", variable=self.title_on).grid(
+            row=1, column=5, columnspan=2, sticky="w", padx=8
         )
 
         bar = ttk.Frame(self.root)
@@ -278,8 +292,9 @@ class ClipperGUI:
         if self.busy:
             return
         src = self.src.get().strip().strip('"')
-        if not src or not os.path.isfile(src):
-            messagebox.showwarning(APP, "Pick a valid video file first.")
+        is_link = src.lower().startswith(("http://", "https://", "www."))
+        if not src or (not is_link and not os.path.isfile(src)):
+            messagebox.showwarning(APP, "Pick a valid video file or paste a URL first.")
             return
         if not runtime_ready():
             messagebox.showwarning(APP, "Run first-time setup first.")
@@ -293,20 +308,26 @@ class ClipperGUI:
             ):
                 return
 
-        self.out_dir = os.path.join(
-            os.path.dirname(src), "clips",
-            os.path.splitext(os.path.basename(src))[0],
-        )
+        self.out_dir = None
         self.open_btn.configure(state="disabled")
-        self._set_busy(True, "Making clips…")
+        self._set_busy(True, "Downloading…" if is_link else "Making clips…")
 
         cmd = [
             PYEXE, CLIP_PY, src,
             "--clips", str(self.clips.get()),
             "--model", self.model.get(),
             "--llm-model", self.llm.get().strip() or "qwen3.6",
-            "--out", self.out_dir,
         ]
+        if not is_link:
+            # for local files put clips next to the source; URLs land in ~/Videos/Clipper
+            out = os.path.join(os.path.dirname(src), "clips",
+                               os.path.splitext(os.path.basename(src))[0])
+            cmd += ["--out", out]
+            self.out_dir = out
+        if is_link and self.trim.get().strip():
+            cmd += ["--section", self.trim.get().strip()]
+        if not self.title_on.get():
+            cmd.append("--no-title")
         if self.nvenc.get():
             cmd.append("--nvenc")
 
@@ -314,13 +335,20 @@ class ClipperGUI:
             env = child_env()
             env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
             try:
-                code = _stream(cmd, self.log_line, env=env)
+                code = _stream(cmd, self._on_log, env=env)
                 self.root.after(0, self._run_done, code)
             except Exception as e:  # noqa: BLE001
                 self.log_line(f"ERROR: {e}")
                 self.root.after(0, self._run_done, 1)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _on_log(self, line):
+        # clip.py prints OUTDIR=<abs path> at the end; use it to enable Open Folder
+        if line.startswith("OUTDIR="):
+            self.out_dir = line[len("OUTDIR="):].strip()
+        else:
+            self.log_line(line)
 
     def _run_done(self, code):
         ok = code == 0

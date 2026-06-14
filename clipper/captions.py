@@ -30,22 +30,28 @@ HEADER = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
-WrapStyle: 2
+WrapStyle: 0
 ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Pop,Arial Black,90,&H0000F0FF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,6,3,2,80,80,520,1
+Style: Hook,Arial Black,58,&H00FFFFFF,&H00FFFFFF,&H00202020,&H64000000,-1,0,0,0,100,100,0,0,3,6,0,8,70,70,120,1
 
 [Events]
 Format: Layer, Start, End, Style, MarginL, MarginR, MarginV, Effect, Text
 """
 
 
-def build_ass(words, clip_start: float, clip_end: float) -> str:
-    """Return ASS file text. Highlight sweeps word-by-word (karaoke \\kf)."""
+def build_ass(words, clip_start: float, clip_end: float, title: str | None = None) -> str:
+    """Return ASS file text. Highlight sweeps word-by-word (karaoke \\kf).
+    If title is given, burn a hook headline (boxed) at the top for the whole clip."""
     inrange = [w for w in words if w["end"] > clip_start and w["start"] < clip_end]
     lines = []
+    if title:
+        head = title.strip().upper().replace("{", "(").replace("}", ")")
+        dur = clip_end - clip_start
+        lines.append(f"Dialogue: 0,{_fmt(0)},{_fmt(dur)},Hook,0,0,0,,{head}")
     for grp in _group(inrange):
         start = max(grp[0]["start"], clip_start) - clip_start
         end = min(grp[-1]["end"], clip_end) - clip_start

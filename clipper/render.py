@@ -11,7 +11,7 @@ def _slug(s: str) -> str:
     return re.sub(r"\s+", "-", s)[:40] or "clip"
 
 
-def render_clip(video, words, clip, out_dir, index, nvenc=False):
+def render_clip(video, words, clip, out_dir, index, nvenc=False, title=True):
     """Render one clip. Returns output path."""
     os.makedirs(out_dir, exist_ok=True)
     start, end = clip["start"], clip["end"]
@@ -19,7 +19,7 @@ def render_clip(video, words, clip, out_dir, index, nvenc=False):
 
     ass_path = os.path.join(out_dir, "subs.ass")
     with open(ass_path, "w", encoding="utf-8") as f:
-        f.write(build_ass(words, start, end))
+        f.write(build_ass(words, start, end, title=clip.get("title") if title else None))
 
     name = f"{index:02d}_score{clip['score']}_{_slug(clip['title'])}.mp4"
     out_path = os.path.join(out_dir, name)

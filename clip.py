@@ -17,12 +17,16 @@ import time
 from clipper.transcribe import transcribe
 from clipper.pick import pick_clips
 from clipper.render import render_clip
+from clipper.fetch import is_url, download
 
 
 def main():
     ap = argparse.ArgumentParser(description="Local Opus Clip")
-    ap.add_argument("input", help="path to source video (mp4/mkv/mov...)")
+    ap.add_argument("input", help="video file path OR a URL (YouTube/Twitch/...)")
     ap.add_argument("--out", default=None, help="output dir (default: clips/<name>)")
+    ap.add_argument("--section", default=None, help="trim URL download to mm:ss-mm:ss")
+    ap.add_argument("--cookies-browser", default=None, help="browser for cookies (chrome/firefox/edge) for private content")
+    ap.add_argument("--no-title", action="store_true", help="don't burn the hook title overlay")
     ap.add_argument("--model", default="base", help="whisper size: tiny|base|small|medium")
     ap.add_argument("--llm-model", default="qwen3.6", help="ollama model for picking")
     ap.add_argument("--clips", type=int, default=6, help="max clips to produce")
@@ -32,15 +36,23 @@ def main():
     ap.add_argument("--no-cuda", action="store_true", help="force CPU whisper")
     args = ap.parse_args()
 
-    if not os.path.isfile(args.input):
-        sys.exit(f"no such file: {args.input}")
+    source = args.input
+    if is_url(source):
+        dl_dir = os.path.join(os.path.expanduser("~"), "Videos", "Clipper", "_src")
+        try:
+            source = download(source, dl_dir, section=args.section,
+                              cookies_browser=args.cookies_browser)
+        except Exception as e:  # noqa: BLE001
+            sys.exit(f"download failed: {e}")
+    elif not os.path.isfile(source):
+        sys.exit(f"no such file: {source}")
 
-    base = os.path.splitext(os.path.basename(args.input))[0]
+    base = os.path.splitext(os.path.basename(source))[0]
     out_dir = args.out or os.path.join("clips", base)
     os.makedirs(out_dir, exist_ok=True)
 
     t0 = time.time()
-    words, duration = transcribe(args.input, args.model, prefer_cuda=not args.no_cuda)
+    words, duration = transcribe(source, args.model, prefer_cuda=not args.no_cuda)
     if not words:
         sys.exit("no speech found")
 
@@ -58,7 +70,8 @@ def main():
     results = []
     for i, c in enumerate(clips, 1):
         try:
-            p = render_clip(args.input, words, c, out_dir, i, nvenc=args.nvenc)
+            p = render_clip(source, words, c, out_dir, i,
+                            nvenc=args.nvenc, title=not args.no_title)
             results.append({**c, "file": os.path.basename(p)})
         except Exception as e:  # noqa: BLE001
             print(f"[render] clip {i} failed: {e}")
@@ -67,6 +80,7 @@ def main():
         json.dump(results, f, indent=2)
 
     print(f"\nDone. {len(results)} clips -> {out_dir}  ({time.time() - t0:.0f}s)")
+    print(f"OUTDIR={os.path.abspath(out_dir)}")
 
 
 if __name__ == "__main__":
