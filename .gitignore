@@ -14,9 +14,11 @@ vendor/
 
 # test/sample media + outputs
 clips/
+dl_test*/
 *.mp4
 *.mkv
 *.mov
 *.wav
 *.png
+*.part
 *.tmp
