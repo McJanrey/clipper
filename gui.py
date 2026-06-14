@@ -11,6 +11,7 @@ Subsequent runs just drive that runtime.
 """
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -40,7 +41,7 @@ PIP_PKGS = [
     "nvidia-cuda-runtime-cu12",
     "yt-dlp",
 ]
-APP_VERSION = "1.1.1"  # bump on every release so installs re-sync source + deps
+APP_VERSION = "1.1.2"  # bump on every release so installs re-sync source + deps
 STAMP = os.path.join(APPSRC, ".version")
 
 
@@ -355,6 +356,8 @@ class ClipperGUI:
                 return
 
         self.out_dir = None
+        self._total = 0
+        self._rendered = 0
         self.open_btn.configure(state="disabled")
         self._set_busy(True, "Downloading…" if is_link else "Making clips…")
 
@@ -393,15 +396,45 @@ class ClipperGUI:
         # clip.py prints OUTDIR=<abs path> at the end; use it to enable Open Folder
         if line.startswith("OUTDIR="):
             self.out_dir = line[len("OUTDIR="):].strip()
-        else:
-            self.log_line(line)
+            return
+        self.log_line(line)
+        self._update_stage(line)
+
+    def _update_stage(self, line):
+        """Translate clip.py's log markers into a live status label."""
+        st = None
+        if "[fetch] downloading" in line:
+            st = "Downloading video…"
+        elif "[fetch] saved" in line:
+            st = "Download complete"
+        elif "loading whisper" in line:
+            st = "Transcribing audio…"
+        elif line.startswith("[pick] window"):
+            st = "Finding viral moments…"
+        elif "clips selected" in line:
+            m = re.search(r"\[pick\] (\d+) clips selected", line)
+            if m:
+                self._total = int(m.group(1))
+                st = f"Found {self._total} clips — rendering…"
+        elif line.startswith("[render]"):
+            self._rendered += 1
+            st = f"Rendering clip {self._rendered}/{self._total or '?'}…"
+        if st:
+            self.root.after(0, self.status.set, st)
 
     def _run_done(self, code):
         ok = code == 0
-        self._set_busy(False, "Done" if ok else "Failed")
+        n = self._rendered
+        self._set_busy(False, f"Done — {n} clips" if ok else "Failed")
+        try:
+            import winsound
+            winsound.MessageBeep(winsound.MB_ICONASTERISK if ok else winsound.MB_ICONHAND)
+        except Exception:  # noqa: BLE001
+            pass
         if ok and self.out_dir and os.path.isdir(self.out_dir):
             self.open_btn.configure(state="normal")
-            messagebox.showinfo(APP, f"Clips saved to:\n{self.out_dir}")
+            if messagebox.askyesno(APP, f"Done — {n} clips saved to:\n{self.out_dir}\n\nOpen the folder now?"):
+                self._open_out()
         elif not ok:
             messagebox.showerror(APP, "Clip job failed — see the log.")
 
