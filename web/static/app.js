@@ -33,9 +33,14 @@ TOOLS.forEach((t) => {
   node.querySelector("span").textContent = t.icon;
   node.querySelector(".label").textContent = t.label;
   if (t.active) { btn.classList.add("border-brand"); btn.querySelector(".label").classList.add("text-brand"); }
-  btn.onclick = () => t.active
-    ? ($("#source").focus(), $("#source").scrollIntoView({ behavior: "smooth", block: "center" }))
-    : toast(`${t.label} — coming soon`);
+  btn.onclick = () => {
+    if (t.active) { $("#source").focus(); $("#source").scrollIntoView({ behavior: "smooth", block: "center" }); }
+    else if (t.label === "Video Editor") {
+      const has = $("#gallery").children.length;
+      toast(has ? "Hit ✏️ Edit on any clip below to open the editor" : "Make clips first, then Edit any of them");
+      if (has) $("#results").scrollIntoView({ behavior: "smooth" });
+    } else toast(`${t.label} — coming soon`);
+  };
   $("#tools").appendChild(node);
 });
 
@@ -192,29 +197,83 @@ async function finish(id, status) {
   $("#results").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
+function makeCard(g, id, c) {
+  const poster = `/clips/${id}/${encodeURIComponent(c.poster)}`;
+  const video = `/clips/${id}/${encodeURIComponent(c.file)}`;
+  const score = c.score ?? 0;
+  const hue = score >= 85 ? "bg-brand text-ink-950" : score >= 70 ? "bg-yellow-400 text-ink-950" : "bg-ink-700 text-gray-200";
+  const badge = score > 0 ? `<span class="absolute top-2 left-2 ${hue} text-xs font-bold px-2 py-0.5 rounded-full">★ ${score}</span>` : "";
+  const el = document.createElement("div");
+  el.className = "card-hover bg-ink-850 border border-ink-800 rounded-xl overflow-hidden";
+  el.innerHTML = `
+    <div class="relative aspect-[9/16] bg-black cursor-pointer">
+      <img src="${poster}" class="w-full h-full object-cover" onerror="this.style.opacity=.2" />
+      ${badge}
+    </div>
+    <div class="p-2.5">
+      <p class="text-xs font-semibold leading-snug line-clamp-2">${esc(c.title || "Clip")}</p>
+      <div class="mt-2 flex gap-1.5">
+        <a href="${video}" download class="flex-1 text-center text-xs bg-ink-800 hover:bg-brand hover:text-ink-950 rounded-md py-1.5">Download</a>
+        <button class="ed-btn text-xs bg-ink-800 hover:bg-ink-700 rounded-md py-1.5 px-2">✏️ Edit</button>
+      </div>
+    </div>`;
+  el.querySelector(".relative").onclick = () => openModal(video, c.title || "Clip");
+  el.querySelector(".ed-btn").onclick = () => openEditor(id, c, g);
+  return el;
+}
+
 function renderInto(g, id, clips) {
   g.innerHTML = "";
-  clips.forEach((c) => {
-    const poster = `/clips/${id}/${encodeURIComponent(c.poster)}`;
-    const video = `/clips/${id}/${encodeURIComponent(c.file)}`;
-    const score = c.score ?? 0;
-    const hue = score >= 85 ? "bg-brand text-ink-950" : score >= 70 ? "bg-yellow-400 text-ink-950" : "bg-ink-700 text-gray-200";
-    const badge = score > 0 ? `<span class="absolute top-2 left-2 ${hue} text-xs font-bold px-2 py-0.5 rounded-full">★ ${score}</span>` : "";
-    const el = document.createElement("div");
-    el.className = "card-hover bg-ink-850 border border-ink-800 rounded-xl overflow-hidden cursor-pointer";
-    el.innerHTML = `
-      <div class="relative aspect-[9/16] bg-black">
-        <img src="${poster}" class="w-full h-full object-cover" onerror="this.style.opacity=.2" />
-        ${badge}
-      </div>
-      <div class="p-2.5">
-        <p class="text-xs font-semibold leading-snug line-clamp-2">${esc(c.title || "Clip")}</p>
-        <a href="${video}" download class="mt-2 block text-center text-xs bg-ink-800 hover:bg-brand hover:text-ink-950 rounded-md py-1.5" onclick="event.stopPropagation()">Download</a>
-      </div>`;
-    el.querySelector(".relative").onclick = () => openModal(video, c.title || "Clip");
-    g.appendChild(el);
-  });
+  clips.forEach((c) => g.appendChild(makeCard(g, id, c)));
 }
+
+// ---- Video Editor ----
+let edCtx = { id: null, gallery: null };
+(function initEditorCaptions() {
+  const sel = $("#ed-cap");
+  CAPTIONS.forEach((c) => sel.appendChild(new Option(c.name, c.id)));
+})();
+
+function openEditor(id, c, gallery) {
+  edCtx = { id, gallery };
+  $("#ed-player").src = `/clips/${id}/${encodeURIComponent(c.file)}`;
+  $("#ed-title").value = c.title || "";
+  $("#ed-start").value = (c.start ?? 0).toFixed(1);
+  $("#ed-end").value = (c.end ?? 0).toFixed(1);
+  $("#ed-cap").value = CAPTIONS.some((x) => x.id === c.caption_style) ? c.caption_style : "karaoke";
+  $("#ed-nvenc").checked = true;
+  $("#ed-status").textContent = "";
+  $("#editor").classList.remove("hidden");
+}
+
+$("#ed-render").onclick = async () => {
+  const start = parseFloat($("#ed-start").value), end = parseFloat($("#ed-end").value);
+  if (!(end > start)) { $("#ed-status").textContent = "End must be after start."; return; }
+  $("#ed-render").disabled = true;
+  $("#ed-status").textContent = "Re-rendering…";
+  try {
+    const r = await fetch("/api/edit", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        job_id: edCtx.id, start, end,
+        caption_style: $("#ed-cap").value,
+        title: $("#ed-title").value.trim() || null,
+        nvenc: $("#ed-nvenc").checked,
+      }),
+    });
+    const d = await r.json();
+    if (!r.ok) { $("#ed-status").textContent = d.error || "Render failed"; return; }
+    $("#ed-status").textContent = "Done — added a new clip.";
+    if (edCtx.gallery) edCtx.gallery.prepend(makeCard(edCtx.gallery, edCtx.id, d));
+    $("#ed-player").src = `/clips/${edCtx.id}/${encodeURIComponent(d.file)}`;
+  } catch (e) {
+    $("#ed-status").textContent = "Render failed.";
+  } finally {
+    $("#ed-render").disabled = false;
+  }
+};
+
+function openModal(video, title) {
 
 // ---- Library ----
 async function loadLibrary() {

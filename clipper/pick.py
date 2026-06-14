@@ -79,6 +79,19 @@ def _lines(words, max_words=12, max_gap=1.2):
     ]
 
 
+def _snap_start(words, start):
+    """Move start to the beginning of the sentence it falls in, so clips don't
+    open mid-thought. Returns the start of the first word after the last
+    sentence-ending punctuation before `start`."""
+    boundary = 0.0
+    for i, w in enumerate(words):
+        if w["start"] >= start:
+            break
+        if w["word"][-1:] in ".!?" and i + 1 < len(words):
+            boundary = words[i + 1]["start"]
+    return boundary if boundary <= start else start
+
+
 def _snap_end(words, start, min_s, max_s, duration):
     """Pick a natural clip end: at least min_s after start, ending on the next
     sentence boundary, capped at max_s. Gives varied, sentence-aligned lengths
@@ -216,10 +229,11 @@ def pick_clips(
             e = min(duration, float(c["end"]))
         except (KeyError, ValueError, TypeError):
             continue
+        # purposeful boundaries: open at a sentence start, and (since the LLM's
+        # end time is unreliable) rebuild the end to a sentence boundary inside
+        # the length range. Gives complete-thought clips, not arbitrary cutoffs.
+        s = _snap_start(words, s)
         dur = e - s
-        # the LLM's end time is unreliable (it tends to collapse to ~0, which
-        # floored every clip to min_s). When the range is out of bounds, rebuild
-        # the end from the transcript so clips end on a real sentence.
         if dur < min_s or dur > max_s:
             e = _snap_end(words, s, min_s, max_s, duration)
             dur = e - s

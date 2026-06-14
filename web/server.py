@@ -61,6 +61,15 @@ class ClipReq(BaseModel):
     duration: int = 0
 
 
+class EditReq(BaseModel):
+    job_id: str
+    start: float
+    end: float
+    caption_style: str = "karaoke"
+    title: str | None = None
+    nvenc: bool = True
+
+
 def _safe_under(base: Path, *parts: str) -> Path | None:
     """Resolve parts under base, rejecting path traversal (.. / absolute)."""
     p = base
@@ -263,6 +272,63 @@ def open_release():
     url = f"https://github.com/{REPO}/releases/latest"
     webbrowser.open(url)
     return {"opened": url}
+
+
+@app.get("/api/clip/{job_id}/transcript")
+def transcript(job_id: str):
+    outdir = _safe_under(JOBS_DIR, job_id)
+    tj = outdir / "transcript.json" if outdir else None
+    if tj and tj.exists():
+        d = json.loads(tj.read_text(encoding="utf-8"))
+        return {"duration": d.get("duration", 0), "words": d.get("words", [])}
+    return JSONResponse({"error": "no transcript for this job"}, status_code=404)
+
+
+@app.post("/api/edit")
+def edit_clip(req: EditReq):
+    """Re-render a clip from the saved source/transcript with new trim, caption
+    style and title. Appends the result as a new clip in the job."""
+    outdir = _safe_under(JOBS_DIR, req.job_id)
+    if not outdir or not outdir.is_dir():
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    tj, sf = outdir / "transcript.json", outdir / "source.txt"
+    if not tj.exists() or not sf.exists():
+        return JSONResponse({"error": "this job predates the editor — re-make it"}, status_code=400)
+    data = json.loads(tj.read_text(encoding="utf-8"))
+    words, dur = data.get("words", []), float(data.get("duration", 0) or 0)
+    source = sf.read_text(encoding="utf-8").strip()
+    if not os.path.isfile(source):
+        return JSONResponse({"error": "source video no longer available"}, status_code=400)
+
+    start = max(0.0, float(req.start))
+    end = float(req.end)
+    if dur:
+        end = min(end, dur)
+    if end - start < 1.0:
+        return JSONResponse({"error": "clip is too short"}, status_code=400)
+
+    cj = outdir / "clips.json"
+    clips = json.loads(cj.read_text(encoding="utf-8")) if cj.exists() else []
+    index = len(clips) + 1
+    clip = {"start": start, "end": end, "title": req.title or "Edited clip",
+            "score": 0, "reason": "edited", "source": "edited"}
+
+    from clipper.render import render_clip
+    try:
+        with RUN_LOCK:
+            path = render_clip(source, words, clip, str(outdir), index,
+                               nvenc=req.nvenc, title=bool(req.title),
+                               caption_style=req.caption_style)
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"error": f"render failed: {e}"}, status_code=500)
+
+    fname = os.path.basename(path)
+    entry = {**clip, "file": fname, "poster": os.path.splitext(fname)[0] + ".jpg"}
+    clips.append(entry)
+    cj.write_text(json.dumps(clips, indent=2), encoding="utf-8")
+    if req.job_id in JOBS:
+        JOBS[req.job_id]["clips"] = clips
+    return entry
 
 
 @app.get("/api/library")

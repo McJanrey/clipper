@@ -71,6 +71,15 @@ def main():
     t0 = time.time()
     words, duration, wav = transcribe(source, args.model, prefer_cuda=not args.no_cuda)
 
+    # persist transcript + source path so the Editor can re-cut clips later
+    try:
+        with open(os.path.join(out_dir, "transcript.json"), "w", encoding="utf-8") as f:
+            json.dump({"duration": duration, "words": words}, f)
+        with open(os.path.join(out_dir, "source.txt"), "w", encoding="utf-8") as f:
+            f.write(os.path.abspath(source))
+    except OSError:
+        pass
+
     try:
         if args.interval > 0:
             clips = interval_clips(duration, args.interval)

@@ -193,6 +193,32 @@ tailwind.config = {
   </div>
 </div>
 
+<!-- editor modal -->
+<div id="editor" class="hidden fixed inset-0 bg-black/80 z-50 grid place-items-center p-6" onclick="if(event.target===this)this.classList.add('hidden')">
+  <div class="bg-ink-900 rounded-2xl p-5 max-w-3xl w-full grid sm:grid-cols-2 gap-5">
+    <video id="ed-player" controls class="w-full rounded-xl bg-black aspect-[9/16]"></video>
+    <div class="space-y-3 text-sm">
+      <h3 class="font-bold text-lg">Video Editor</h3>
+      <label class="flex flex-col gap-1">Title
+        <input id="ed-title" type="text" class="bg-ink-800 rounded px-3 py-2 outline-none" /></label>
+      <div class="grid grid-cols-2 gap-3">
+        <label class="flex flex-col gap-1">Start (sec)
+          <input id="ed-start" type="number" step="0.1" min="0" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
+        <label class="flex flex-col gap-1">End (sec)
+          <input id="ed-end" type="number" step="0.1" min="0" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
+      </div>
+      <label class="flex flex-col gap-1">Caption style
+        <select id="ed-cap" class="bg-ink-800 rounded px-2 py-1.5 outline-none"></select></label>
+      <label class="flex items-center gap-2"><input id="ed-nvenc" type="checkbox" checked class="accent-brand" /> GPU encode</label>
+      <div class="flex gap-2 pt-1">
+        <button id="ed-render" class="px-4 py-2 rounded-lg bg-brand text-ink-950 font-semibold">Re-render</button>
+        <button onclick="document.querySelector('#editor').classList.add('hidden')" class="px-4 py-2 rounded-lg bg-ink-800">Close</button>
+      </div>
+      <p id="ed-status" class="text-xs text-gray-400"></p>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 bg-ink-800 border border-ink-700 px-4 py-2 rounded-lg text-sm z-50"></div>
 
 <script src="/static/app.js"></script>
