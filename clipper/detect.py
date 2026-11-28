@@ -38,6 +38,35 @@ def _action_clips(wav, words, duration, model, min_s, max_s):
     return out
 
 
+def _chat_clips(moments, words, duration, min_s, max_s):
+    """Candidates centred on chat-burst moments (already shifted back to the real moment)."""
+    clip_len = min(max_s, max(min_s, 30))
+    out = []
+    for i, m in enumerate(moments):
+        start = max(0.0, m["time"] - clip_len * 0.4)
+        end = min(duration, start + clip_len)
+        start = max(0.0, end - clip_len)
+        if end - start < min_s:
+            continue
+        out.append({
+            "start": start, "end": end,
+            **flat_scores(int(45 + 50 * m["strength"]), "chat spike"),
+            "source": "chat", "_snippet": _snippet(words, start, end), "_seed": 100 + i,
+        })
+    return out
+
+
+def boost_by_chat(clips, moments, bonus=15):
+    """Chat burst inside a candidate's span (moment window, shifted back) lifts its score."""
+    for c in clips:
+        for m in moments:
+            if c["start"] <= m["win_end"] and c["end"] >= m["win_start"]:
+                c["score"] = min(100, c["score"] + int(round(bonus * m["strength"])))
+                c["reason"] = ((c.get("reason") or "") + " + chat spike").strip(" +")
+                break
+    return clips
+
+
 def interval_clips(duration, interval, start=0.0):
     """Chop [start, duration] into fixed-length clips (timeline mode)."""
     clips = []
@@ -56,7 +85,7 @@ def interval_clips(duration, interval, start=0.0):
 
 
 def detect_clips(video, wav, words, duration, model="llama3.1:8b", n=40,
-                 min_s=18, max_s=60, extra_prompt=None, min_score=0):
+                 min_s=18, max_s=60, extra_prompt=None, min_score=0, chat_moments=None):
     """Return clips mixing speech-driven and action-driven moments.
 
     If min_score > 0 (auto mode) every non-overlapping moment at/above that
@@ -68,11 +97,15 @@ def detect_clips(video, wav, words, duration, model="llama3.1:8b", n=40,
         c["source"] = "speech"
 
     action = _action_clips(wav, words, duration, model, min_s, max_s)
+    chat = []
+    if chat_moments:
+        boost_by_chat(speech + action, chat_moments)
+        chat = _chat_clips(chat_moments, words, duration, min_s, max_s)
 
-    print(f"[detect] {len(speech)} speech + {len(action)} action candidates")
+    print(f"[detect] {len(speech)} speech + {len(action)} action + {len(chat)} chat candidates")
 
     # merge, prefer higher score, drop overlaps, apply score threshold
-    allc = sorted(speech + action, key=lambda c: c["score"], reverse=True)
+    allc = sorted(speech + action + chat, key=lambda c: c["score"], reverse=True)
     kept = []
     for c in allc:
         if c["score"] < min_score:
@@ -85,7 +118,7 @@ def detect_clips(video, wav, words, duration, model="llama3.1:8b", n=40,
 
     # title the surviving action clips (cheap: only the ones we keep)
     for c in kept:
-        if c.get("source") == "action" and not c.get("title"):
+        if c.get("source") in ("action", "chat") and not c.get("title"):
             c["title"] = title_for(model, c.pop("_snippet", ""), seed=c.get("_seed", 0))
         c.pop("_snippet", None)
         c.pop("_seed", None)

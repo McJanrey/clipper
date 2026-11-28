@@ -59,6 +59,8 @@ def main():
     ap.add_argument("--remove-fillers", action="store_true", help="cut um/uh filler words")
     ap.add_argument("--settings-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "clips"),
                     help="folder holding settings.json (brand kit) and the logo")
+    ap.add_argument("--chat-peaks", default=None,
+                    help="JSON file of chat-burst moments [{time,strength,win_start,win_end}] (live clipping)")
     ap.add_argument("--nvenc", action="store_true", help="GPU encode (h264_nvenc)")
     ap.add_argument("--no-cuda", action="store_true", help="force CPU whisper")
     args = ap.parse_args()
@@ -111,6 +113,13 @@ def main():
     except OSError:
         pass
 
+    chat_moments = None
+    if args.chat_peaks:
+        try:
+            with open(args.chat_peaks, encoding="utf-8") as f:
+                chat_moments = json.load(f)
+        except (OSError, ValueError):
+            chat_moments = None
     try:
         if args.interval > 0:
             clips = interval_clips(duration, args.interval)
@@ -121,7 +130,7 @@ def main():
             clips = detect_clips(
                 source, wav, words, duration, model=args.llm_model, n=cap,
                 min_s=args.min, max_s=args.max, extra_prompt=args.prompt,
-                min_score=threshold,
+                min_score=threshold, chat_moments=chat_moments,
             )
     finally:
         if wav and os.path.isfile(wav):

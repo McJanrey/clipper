@@ -33,6 +33,8 @@ from clipper import cuts as CUTS
 from clipper import scoring as SCORING
 from clipper import layout as LAY
 from clipper import projects as PRJ
+from clipper import twitch as TW
+from clipper import livewatch as LW
 from clipper.captions import TEMPLATE_NAMES, CAPTION_PRESETS
 
 ROOT = Path(__file__).resolve().parent
@@ -81,6 +83,7 @@ class ClipReq(BaseModel):
     style: dict | None = None  # caption overrides: position,size,primary,secondary,uppercase,max_words,font
     silence_ms: int | None = None
     remove_fillers: bool | None = None
+    chat_peaks: str | None = None  # path to a chat-burst JSON (live clipping)
 
 
 class EditReq(BaseModel):
@@ -254,6 +257,8 @@ def _run_subprocess(job_id, req, job, outdir):
     for flag, key in (("--cam-box", "cam_box"), ("--game-box", "game_box"), ("--style", "style")):
         if o[key]:
             cmd += [flag, json.dumps(o[key])]
+    if req.chat_peaks:
+        cmd += ["--chat-peaks", req.chat_peaks]
     if req.nvenc:
         cmd.append("--nvenc")
     if not req.title:
@@ -993,6 +998,125 @@ def tracker_get():
 def tracker_put(body: dict):
     row, errs = SRC.update_tracker_row(SOURCES_DIR, body)
     return row if row else _err(errs, 404 if errs == ["tracker row not found"] else 400)
+
+
+# ---------- Twitch live auto-clipping ----------
+TWITCH_DIR = Path(os.environ.get("CLIPPER_TWITCH_DIR") or APPROOT / "clips" / "twitch")
+LIVE: "LW.Manager | None" = None
+
+
+def _live_process(spec: dict) -> dict:
+    """Run the normal pipeline on one chunk through the shared GPU lock."""
+    ch = spec["channel"]
+    prof = SRC.get_profile(SOURCES_DIR, ch.get("source_slug") or "")
+    min_s, max_s = (prof["min_s"], prof["max_s"]) if prof else (18, 60)
+    jid = uuid.uuid4().hex[:8]
+    JOBS[jid] = {"status": "running", "stage": "Queued", "pct": 0, "eta": 0, "events": [], "clips": [],
+                 "total": 0, "rendered": 0, "t0": time.time()}
+    req = ClipReq(
+        source=spec["input"], clips=0, min_score=ch["min_score"], min_s=min_s, max_s=max_s,
+        hard_cap=max_s if prof else 0, caption_style=ch["caption_style"], aspects=ch["aspects"],
+        reframe=ch["reframe"], prompt=(prof or {}).get("prompt") or None,
+        vid_title=f"[live] {spec['login']} {spec['chunk']}", chat_peaks=spec["peaks"],
+        llm_model=os.environ.get("CLIPPER_LLM_MODEL", "llama3.1:8b"))
+    _run_job(jid, req)
+    outdir = JOBS_DIR / jid
+    # zero clips on a quiet chunk is normal; a missing transcript means the pipeline itself failed
+    ok = JOBS[jid]["status"] == "done" or (outdir / "transcript.json").exists()
+    return {"ok": ok, "outdir": str(outdir), "clips": JOBS[jid]["clips"]}
+
+
+def _live_package(ch: dict, project_id: str, pdir: str, entry: dict, link: str) -> dict:
+    prof = SRC.get_profile(SOURCES_DIR, ch.get("source_slug") or "")
+    if not prof:
+        prof = {"slug": f"twitch-{ch['login']}", "name": ch["login"], "channel_url": link,
+                "credit_template": ch.get("credit") or SRC.DEFAULT_CREDIT,
+                "description_template": SRC.DEFAULT_DESC, "hashtags": []}
+    elif ch.get("credit"):
+        prof = {**prof, "credit_template": ch["credit"]}
+    return SRC.package_clip(SOURCES_DIR, prof, project_id, pdir, entry, link)
+
+
+def live() -> "LW.Manager":
+    global LIVE
+    if LIVE is None:
+        d = LW.Deps()
+        d.process, d.package = _live_process, _live_package
+        LIVE = LW.Manager(TWITCH_DIR, JOBS_DIR, d)
+    return LIVE
+
+
+@app.on_event("startup")
+def _live_startup():
+    if os.environ.get("CLIPPER_LIVE", "1") != "0":
+        live().start()
+
+
+@app.on_event("shutdown")
+def _live_shutdown():
+    if LIVE:
+        LIVE.shutdown()
+
+
+@app.get("/api/live")
+def live_status():
+    return live().status()
+
+
+@app.post("/api/live/channels")
+def live_add(body: dict):
+    ch, errs = live().wl.add(body)
+    if ch:
+        live().poll_now()
+    return ch if ch else _err(errs)
+
+
+@app.put("/api/live/channels/{login}")
+def live_update(login: str, body: dict):
+    ch, errs = live().wl.update(login, body)
+    return ch if ch else _err(errs, 404 if errs == ["channel not found"] else 400)
+
+
+@app.delete("/api/live/channels/{login}")
+def live_remove(login: str):
+    if live().active.get(login):
+        return _err("stop the running session first")
+    return {"deleted": True} if live().wl.remove(login) else _err("channel not found", 404)
+
+
+@app.post("/api/live/channels/{login}/stop")
+def live_stop_channel(login: str):
+    if not TW.valid_login(login):
+        return _err("bad login")
+    return {"stopped": live().stop_channel(login)}
+
+
+@app.put("/api/live/settings")
+def live_settings(body: dict):
+    s, errs = live().wl.set_settings(body)
+    return s if s else _err(errs)
+
+
+@app.get("/api/live/sessions")
+def live_sessions():
+    return live().list_sessions()
+
+
+@app.post("/api/live/sessions/{sid}/stop")
+def live_stop_session(sid: str):
+    if sid not in live().sessions:
+        return _err("session not found", 404)
+    return {"stopped": live().stop_session(sid)}
+
+
+@app.get("/api/live/sessions/{sid}")
+def live_session(sid: str):
+    s = live().sessions.get(sid) or TW.load_json(os.path.join(TWITCH_DIR, "sessions", os.path.basename(sid), "session.json"))
+    if not s:
+        return _err("session not found", 404)
+    pdir = PRJ.project_dir(str(JOBS_DIR), s["project_id"])
+    clips = [_decorate(dict(c)) for c in PRJ.load_clips(pdir)] if pdir else []
+    return {**live().session_view(s), "clips": clips}
 
 
 @app.get("/")
