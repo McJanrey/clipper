@@ -4,6 +4,7 @@ Speech clips come from the LLM reading the transcript (great for podcasts/IRL).
 Action clips come from loudness spikes in the audio (great for gaming/hype with
 little speech). The two are merged, de-overlapped, and ranked together."""
 from .pick import pick_clips, title_for
+from .scoring import flat_scores
 from .signals import energy_peaks
 
 
@@ -29,7 +30,7 @@ def _action_clips(wav, words, duration, model, min_s, max_s):
             "start": start, "end": end,
             "energy": pk["energy"],
             # energy 0..1 -> score ~40..95 so loud action competes with speech picks
-            "score": int(40 + 55 * pk["energy"]),
+            **flat_scores(int(40 + 55 * pk["energy"]), "high-energy audio spike"),
             "source": "action",
             "_snippet": _snippet(words, start, end),
             "_seed": i,
@@ -47,7 +48,7 @@ def interval_clips(duration, interval, start=0.0):
         if end - t >= max(3.0, interval * 0.3):  # skip a tiny trailing sliver
             clips.append({
                 "start": t, "end": end, "title": f"Part {k}",
-                "reason": "interval", "score": 0, "source": "interval",
+                "reason": "interval", "source": "interval", **flat_scores(0),
             })
         t += interval
         k += 1

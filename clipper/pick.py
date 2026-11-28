@@ -7,6 +7,8 @@ import time
 import urllib.error
 import urllib.request
 
+from .scoring import parse_scores
+
 OLLAMA_URL = "http://localhost:11434/api/generate"
 OLLAMA_BASE = "http://localhost:11434"
 
@@ -55,8 +57,12 @@ Rules for each clip:
 - Pick moments with emotion, controversy, a surprising claim, a story, a hot take,
   a useful tip, or a funny line. Skip filler, intros, and rambling.
 
+Also grade each clip 0-100 on: hook (how strong the first 3 seconds grab), flow (pacing,
+self-contained story arc), value (insight, laugh or emotion delivered), trend (fit with
+what is currently popular on short-form). "why" is ONE short sentence on the score.
+
 Return STRICT JSON only, no prose:
-{{"clips":[{{"start":<seconds float>,"end":<seconds float>,"title":"<punchy 3-6 word hook>","reason":"<why it pops>","score":<0-100 viral potential>}}]}}
+{{"clips":[{{"start":<seconds float>,"end":<seconds float>,"title":"<punchy 3-6 word hook>","reason":"<why it pops>","score":<0-100 overall viral potential>,"hook":<0-100>,"flow":<0-100>,"value":<0-100>,"trend":<0-100>,"why":"<one-line score rationale>"}}]}}
 """
 
 
@@ -269,7 +275,7 @@ def pick_clips(
                 "end": e,
                 "title": str(c.get("title", "clip")).strip()[:80] or "clip",
                 "reason": str(c.get("reason", "")).strip()[:200],
-                "score": int(c.get("score", 50)) if str(c.get("score", "")).strip().isdigit() else 50,
+                **parse_scores(c),
             }
         )
 
