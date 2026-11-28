@@ -19,6 +19,7 @@ from clipper.pick import ensure_ollama
 from clipper.detect import detect_clips, interval_clips
 from clipper.render import render_clip
 from clipper.fetch import is_url, download
+from clipper.sources import cap_clips
 
 
 def main():
@@ -42,6 +43,8 @@ def main():
                     help="chop into fixed N-second clips instead of AI picking (e.g. 60)")
     ap.add_argument("--min", type=int, default=18, help="min clip seconds")
     ap.add_argument("--max", type=int, default=60, help="max clip seconds")
+    ap.add_argument("--hard-cap", type=int, default=0,
+                    help="never let a clip exceed N seconds (Shorts mode; max 179)")
     ap.add_argument("--nvenc", action="store_true", help="GPU encode (h264_nvenc)")
     ap.add_argument("--no-cuda", action="store_true", help="force CPU whisper")
     args = ap.parse_args()
@@ -95,6 +98,8 @@ def main():
     finally:
         if wav and os.path.isfile(wav):
             os.remove(wav)
+    if args.hard_cap > 0:
+        cap_clips(clips, args.hard_cap)
     if not clips:
         sys.exit("no clips found — try a different --llm-model or a longer video")
 
