@@ -33,7 +33,7 @@ def main():
     ap.add_argument("--no-title", action="store_true", help="don't burn the hook title overlay")
     ap.add_argument("--prompt", default=None, help="steer picking, e.g. 'funniest moments'")
     ap.add_argument("--caption-style", default="karaoke",
-                    help="karaoke|beasty|pod|bounce|fire")
+                    help="karaoke|beasty|pod|bounce|fire|pop|box|twoline|emoji|minimal|hype")
     ap.add_argument("--model", default="base", help="whisper size: tiny|base|small|medium")
     ap.add_argument("--llm-model", default="llama3.1:8b",
                     help="ollama model for picking (must fit your VRAM; big models like qwen3.6 time out on 8GB)")

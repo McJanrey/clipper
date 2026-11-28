@@ -105,3 +105,11 @@ Gallery cards have Copy title / Copy description. You upload by hand; log each p
 Growth tracker (`clips/sources/tracker.csv`: views, likes, subs, avg views per Short, views/hour).
 Set `CLIPPER_LLM_MODEL` to change the picker model for batch runs (default `llama3.1:8b`).
 Tests: `python -m unittest discover -s tests`.
+
+## Opus-class features (opus-upgrade)
+- **Score breakdown**: each clip has `score` plus `hook`/`flow`/`value`/`trend` (0-100) and `score_reason`.
+- **Auto-reframe**: `--reframe auto|center|split` (OpenCV face tracking, smoothed crop path; `split` = cam on top, gameplay below, optional `--cam-box`).
+- **Aspects**: `--aspects 9:16,1:1,16:9`, captions re-laid-out per canvas.
+- **Captions**: 11 templates, `--style` JSON overrides (position/size/colours/words/uppercase), brand kit in `clips/settings.json` (`/api/settings`).
+- **Cuts**: `--silence-ms 600`, `--remove-fillers`; per-clip editor `POST /api/clips/{job}/{file}/edit` re-renders as a new version.
+- **Projects**: `/api/projects` (list/rename/delete with `?confirm=true`), `/api/projects/{id}/export.zip`.
