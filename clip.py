@@ -17,7 +17,9 @@ import time
 from clipper.transcribe import transcribe
 from clipper.pick import ensure_ollama
 from clipper.detect import detect_clips, interval_clips
-from clipper.render import render_clip
+from clipper.render import render_all
+from clipper import brand as BRAND
+from clipper.layout import ASPECTS
 from clipper.fetch import is_url, download
 from clipper.sources import cap_clips
 
@@ -45,9 +47,35 @@ def main():
     ap.add_argument("--max", type=int, default=60, help="max clip seconds")
     ap.add_argument("--hard-cap", type=int, default=0,
                     help="never let a clip exceed N seconds (Shorts mode; max 179)")
+    ap.add_argument("--aspects", default="9:16", help="comma list of 9:16,1:1,16:9")
+    ap.add_argument("--reframe", default="auto", choices=["auto", "center", "split"],
+                    help="auto = face-tracked crop, center = static crop, split = cam top / game bottom")
+    ap.add_argument("--cam-box", default=None, help='JSON {"x":..,"y":..,"w":..,"h":..} (0-1) cam region for split')
+    ap.add_argument("--game-box", default=None, help="JSON box for the gameplay region in split mode")
+    ap.add_argument("--style", default=None,
+                    help='JSON caption overrides: {"position":"top|middle|bottom","size":1.0,"primary":"#RRGGBB",'
+                         '"secondary":"#RRGGBB","uppercase":true,"max_words":4,"font":"..."}')
+    ap.add_argument("--silence-ms", type=int, default=0, help="cut pauses longer than N ms (0 = off)")
+    ap.add_argument("--remove-fillers", action="store_true", help="cut um/uh filler words")
+    ap.add_argument("--settings-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "clips"),
+                    help="folder holding settings.json (brand kit) and the logo")
     ap.add_argument("--nvenc", action="store_true", help="GPU encode (h264_nvenc)")
     ap.add_argument("--no-cuda", action="store_true", help="force CPU whisper")
     args = ap.parse_args()
+
+    def _json(v, label):
+        if not v:
+            return None
+        try:
+            d = json.loads(v)
+        except ValueError:
+            sys.exit(f"{label}: invalid JSON")
+        return d if isinstance(d, dict) else None
+
+    aspects = [a for a in args.aspects.split(",") if a in ASPECTS] or ["9:16"]
+    style = _json(args.style, "--style")
+    cam_box, game_box = _json(args.cam_box, "--cam-box"), _json(args.game_box, "--game-box")
+    brand = BRAND.load(args.settings_dir)["brand"]
 
     # fail fast if the LLM brain isn't reachable, before the slow whisper pass
     if not ensure_ollama():
@@ -110,10 +138,16 @@ def main():
     results = []
     for i, c in enumerate(clips, 1):
         try:
-            p = render_clip(source, words, c, out_dir, i,
-                            nvenc=args.nvenc, title=not args.no_title,
-                            caption_style=args.caption_style)
-            results.append({**c, "file": os.path.basename(p)})
+            r = render_all(source, words, c, out_dir, i,
+                           nvenc=args.nvenc, title=not args.no_title,
+                           caption_style=args.caption_style, aspects=aspects,
+                           reframe=args.reframe, cam_box=cam_box, game_box=game_box,
+                           style=style, brand=brand, brand_dir=args.settings_dir,
+                           silence_ms=args.silence_ms, remove_fillers=args.remove_fillers)
+            results.append({**c, "file": r["file"], "files": r["files"], "srt": r["srt"],
+                            "base": r["base"], "duration": round(r["duration"], 2),
+                            "reframe_used": r["reframe_used"], "caption_style": args.caption_style,
+                            "version": 1})
         except Exception as e:  # noqa: BLE001
             print(f"[render] clip {i} failed: {e}")
 

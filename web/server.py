@@ -28,6 +28,12 @@ from pydantic import BaseModel
 
 from clipper.version import VERSION, REPO
 from clipper import sources as SRC
+from clipper import brand as BRAND
+from clipper import cuts as CUTS
+from clipper import scoring as SCORING
+from clipper import layout as LAY
+from clipper import projects as PRJ
+from clipper.captions import TEMPLATE_NAMES, CAPTION_PRESETS
 
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
@@ -35,6 +41,7 @@ APPROOT = ROOT.parent
 CLIP_PY = APPROOT / "clip.py"
 JOBS_DIR = APPROOT / "clips" / "web"
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
+SETTINGS_DIR = Path(os.environ.get("CLIPPER_SETTINGS_DIR") or APPROOT / "clips")
 SOURCES_DIR = Path(os.environ.get("CLIPPER_SOURCES_DIR") or APPROOT / "clips" / "sources")
 
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -66,6 +73,14 @@ class ClipReq(BaseModel):
     duration: int = 0
     source_slug: str | None = None  # Shorts source profile this job belongs to
     hard_cap: int = 0  # >0 = never exceed N seconds
+    # Opus-upgrade options; None = use the saved defaults in settings.json
+    aspects: list[str] | None = None
+    reframe: str | None = None  # auto | center | split
+    cam_box: dict | None = None  # normalised {x,y,w,h} cam region for split
+    game_box: dict | None = None
+    style: dict | None = None  # caption overrides: position,size,primary,secondary,uppercase,max_words,font
+    silence_ms: int | None = None
+    remove_fillers: bool | None = None
 
 
 class EditReq(BaseModel):
@@ -75,6 +90,13 @@ class EditReq(BaseModel):
     caption_style: str = "karaoke"
     title: str | None = None
     nvenc: bool = True
+    aspects: list[str] | None = None
+    reframe: str | None = None
+    cam_box: dict | None = None
+    game_box: dict | None = None
+    style: dict | None = None
+    silence_ms: int | None = None
+    remove_fillers: bool | None = None
 
 
 def _safe_under(base: Path, *parts: str) -> Path | None:
@@ -106,6 +128,53 @@ def _write_meta(job_id: str, req: "ClipReq", status: str, clip_count: int = 0):
     }
     (outdir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
 
+
+
+def _decorate(c: dict) -> dict:
+    """Add poster URLs (derived, not stored). One poster per output file."""
+    c["poster"] = os.path.splitext(c["file"])[0] + ".jpg"
+    c["posters"] = {a: os.path.splitext(f)[0] + ".jpg" for a, f in (c.get("files") or {}).items()}
+    return c
+
+
+def _clean_opts(aspects, reframe, cam_box, game_box, style, silence_ms, remove_fillers, dflt):
+    """Merge request options over saved defaults and clamp everything."""
+    asp = [a for a in (aspects or dflt["aspects"]) if a in LAY.ASPECTS]
+    st = {}
+    if isinstance(style, dict):
+        if style.get("position") in LAY.POSITIONS:
+            st["position"] = style["position"]
+        for k in ("primary", "secondary"):
+            if isinstance(style.get(k), str) and BRAND.HEX.match(style[k]):
+                st[k] = style[k]
+        if isinstance(style.get("font"), str) and style["font"].strip() and not re.search(r"[,\\{}\n]", style["font"]):
+            st["font"] = style["font"].strip()[:60]
+        if style.get("uppercase") is not None:
+            st["uppercase"] = bool(style["uppercase"])
+        try:
+            if style.get("size") is not None:
+                st["size"] = max(0.4, min(2.0, float(style["size"])))
+            if style.get("max_words") is not None:
+                st["max_words"] = max(1, min(12, int(style["max_words"])))
+        except (TypeError, ValueError):
+            pass
+    if not st.get("position") and dflt.get("position"):
+        st["position"] = dflt["position"]
+    try:
+        sil = max(0, min(5000, int(silence_ms if silence_ms is not None else dflt["silence_ms"])))
+    except (TypeError, ValueError):
+        sil = 0
+    return {"aspects": list(dict.fromkeys(asp)) or ["9:16"],
+            "reframe": reframe if reframe in LAY.REFRAMES else dflt["reframe"],
+            "cam_box": LAY.clamp_box(cam_box) if cam_box else None,
+            "game_box": LAY.clamp_box(game_box) if game_box else None,
+            "style": st, "silence_ms": sil,
+            "remove_fillers": bool(dflt["remove_fillers"] if remove_fillers is None else remove_fillers)}
+
+
+def _render_opts(req) -> dict:
+    return _clean_opts(req.aspects, req.reframe, req.cam_box, req.game_box, req.style,
+                       req.silence_ms, req.remove_fillers, BRAND.load(str(SETTINGS_DIR))["defaults"])
 
 def _update_stage(line: str, job: dict):
     print(line, flush=True)
@@ -175,6 +244,16 @@ def _run_subprocess(job_id, req, job, outdir):
         cmd += ["--clips", str(req.clips), "--min-score", str(req.min_score)]
     if req.hard_cap > 0:
         cmd += ["--hard-cap", str(req.hard_cap)]
+    o = _render_opts(req)
+    cmd += ["--aspects", ",".join(o["aspects"]), "--reframe", o["reframe"],
+            "--settings-dir", str(SETTINGS_DIR)]
+    if o["silence_ms"]:
+        cmd += ["--silence-ms", str(o["silence_ms"])]
+    if o["remove_fillers"]:
+        cmd.append("--remove-fillers")
+    for flag, key in (("--cam-box", "cam_box"), ("--game-box", "game_box"), ("--style", "style")):
+        if o[key]:
+            cmd += [flag, json.dumps(o[key])]
     if req.nvenc:
         cmd.append("--nvenc")
     if not req.title:
@@ -203,7 +282,7 @@ def _run_subprocess(job_id, req, job, outdir):
     cj = outdir / "clips.json"
     clips = json.loads(cj.read_text(encoding="utf-8")) if cj.exists() else []
     for c in clips:
-        c["poster"] = os.path.splitext(c["file"])[0] + ".jpg"
+        _decorate(c)
     prof = SRC.get_profile(SOURCES_DIR, req.source_slug) if req.source_slug else None
     if prof and clips:
         try:
@@ -389,65 +468,344 @@ def find(req: FindReq):
     return {"results": res[:40]}
 
 
-@app.post("/api/edit")
-def edit_clip(req: EditReq):
-    """Re-render a clip from the saved source/transcript with new trim, caption
-    style and title. Appends the result as a new clip in the job."""
-    outdir = _safe_under(JOBS_DIR, req.job_id)
+def _job_context(job_id: str):
+    """(outdir, words, duration, source, meta, error_response) for a project that can re-render."""
+    outdir = _safe_under(JOBS_DIR, job_id)
     if not outdir or not outdir.is_dir():
-        return JSONResponse({"error": "job not found"}, status_code=404)
+        return None, None, 0, "", {}, JSONResponse({"error": "job not found"}, status_code=404)
     tj, sf = outdir / "transcript.json", outdir / "source.txt"
     if not tj.exists() or not sf.exists():
-        return JSONResponse({"error": "this job predates the editor — re-make it"}, status_code=400)
+        return None, None, 0, "", {}, JSONResponse(
+            {"error": "this job predates the editor — re-make it"}, status_code=400)
     data = json.loads(tj.read_text(encoding="utf-8"))
-    words, dur = data.get("words", []), float(data.get("duration", 0) or 0)
     source = sf.read_text(encoding="utf-8").strip()
     if not os.path.isfile(source):
-        return JSONResponse({"error": "source video no longer available"}, status_code=400)
-
-    start = max(0.0, float(req.start))
-    end = float(req.end)
-    if dur:
-        end = min(end, dur)
-    if end - start < 1.0:
-        return JSONResponse({"error": "clip is too short"}, status_code=400)
-
-    cj = outdir / "clips.json"
-    clips = json.loads(cj.read_text(encoding="utf-8")) if cj.exists() else []
-    index = len(clips) + 1
-    clip = {"start": start, "end": end, "title": req.title or "Edited clip",
-            "score": 0, "reason": "edited", "source": "edited"}
-    meta = {}
+        return None, None, 0, "", {}, JSONResponse({"error": "source video no longer available"}, status_code=400)
     try:
         meta = json.loads((outdir / "meta.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        pass
+        meta = {}
+    return outdir, data.get("words", []), float(data.get("duration", 0) or 0), source, meta, None
+
+
+def _next_index(clips) -> int:
+    nums = [int(m.group(1)) for c in clips if (m := re.match(r"(\d+)_", c.get("file", "")))]
+    return max(nums + [len(clips)]) + 1
+
+
+def _finish_version(outdir, job_id, meta, clips, entry):
+    """Optional Shorts packaging, persist clips.json, return the decorated entry."""
     prof = SRC.get_profile(SOURCES_DIR, meta.get("source_slug", ""))
     if prof:
-        SRC.cap_clips([clip], prof["max_s"])
-
-    from clipper.render import render_clip
-    try:
-        with RUN_LOCK:
-            path = render_clip(source, words, clip, str(outdir), index,
-                               nvenc=req.nvenc, title=bool(req.title),
-                               caption_style=req.caption_style)
-    except Exception as e:  # noqa: BLE001
-        return JSONResponse({"error": f"render failed: {e}"}, status_code=500)
-
-    fname = os.path.basename(path)
-    entry = {**clip, "file": fname, "poster": os.path.splitext(fname)[0] + ".jpg"}
-    if prof:
         try:
-            entry.update(SRC.package_clip(SOURCES_DIR, prof, req.job_id, str(outdir), entry,
+            entry.update(SRC.package_clip(SOURCES_DIR, prof, job_id, str(outdir), entry,
                                           meta.get("source", "")))
         except Exception as e:  # noqa: BLE001
             print(f"[package] failed: {e}", flush=True)
     clips.append(entry)
-    cj.write_text(json.dumps(clips, indent=2), encoding="utf-8")
-    if req.job_id in JOBS:
-        JOBS[req.job_id]["clips"] = clips
-    return entry
+    (outdir / "clips.json").write_text(json.dumps(clips, indent=2), encoding="utf-8")
+    if job_id in JOBS:
+        JOBS[job_id]["clips"] = clips
+    return _decorate(entry)
+
+
+def _render_version(outdir, job_id, meta, source, words, clip, opts, caption_style, title_on, nvenc,
+                    cuts=(), parent=None, version=1):
+    """Render `clip` as a NEW clip entry (originals are never overwritten)."""
+    from clipper.render import render_all
+    cj = outdir / "clips.json"
+    clips = json.loads(cj.read_text(encoding="utf-8")) if cj.exists() else []
+    index = _next_index(clips)
+    try:
+        with RUN_LOCK:
+            res = render_all(
+                source, words, clip, str(outdir), index, nvenc=nvenc, title=title_on,
+                caption_style=caption_style, aspects=opts["aspects"], reframe=opts["reframe"],
+                cam_box=opts["cam_box"], game_box=opts["game_box"], style=opts["style"],
+                brand=BRAND.load(str(SETTINGS_DIR))["brand"], brand_dir=str(SETTINGS_DIR),
+                silence_ms=opts["silence_ms"], remove_fillers=opts["remove_fillers"], cuts=cuts,
+                suffix=f"_v{version}" if version > 1 else "")
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"error": f"render failed: {e}"}, status_code=500)
+    entry = {**clip, "file": res["file"], "files": res["files"], "srt": res["srt"], "base": res["base"],
+             "duration": round(res["duration"], 2), "reframe_used": res["reframe_used"],
+             "caption_style": caption_style, "version": version}
+    if parent:
+        entry["parent"] = parent
+    return _finish_version(outdir, job_id, meta, clips, entry)
+
+
+@app.post("/api/edit")
+def edit_clip(req: EditReq):
+    """Legacy trim editor: re-render a range with new caption style/title as a new clip."""
+    outdir, words, dur, source, meta, err = _job_context(req.job_id)
+    if err:
+        return err
+    start, end = max(0.0, float(req.start)), float(req.end)
+    if dur:
+        end = min(end, dur)
+    if end - start < 1.0:
+        return JSONResponse({"error": "clip is too short"}, status_code=400)
+    clip = {"start": start, "end": end, "title": req.title or "Edited clip",
+            "reason": "edited", "source": "edited", **SCORING.flat_scores(0, "edited")}
+    prof = SRC.get_profile(SOURCES_DIR, meta.get("source_slug", ""))
+    if prof:
+        SRC.cap_clips([clip], prof["max_s"])
+    opts = _render_opts(req)
+    return _render_version(outdir, req.job_id, meta, source, words, clip, opts,
+                           req.caption_style, bool(req.title), req.nvenc)
+
+
+# ---------------- per-clip editor ----------------
+
+class ClipEditReq(BaseModel):
+    start: float | None = None
+    end: float | None = None
+    title: str | None = None  # hook text; "" removes the hook overlay
+    word_edits: list[dict] | None = None  # [{"start": <src sec>, "word": "text"}]  ("" hides that word)
+    remove_words: list[float] | None = None  # word start times to cut out of audio+video
+    remove_ranges: list[list[float]] | None = None  # [[src_start, src_end], ...] to cut
+    reset_cuts: bool = False
+    caption_style: str | None = None
+    aspects: list[str] | None = None
+    reframe: str | None = None
+    cam_box: dict | None = None
+    game_box: dict | None = None
+    style: dict | None = None
+    silence_ms: int | None = None
+    remove_fillers: bool | None = None
+    nvenc: bool = True
+
+
+def _clip_entry(outdir: Path, fname: str):
+    clips = PRJ.load_clips(str(outdir))
+    i = PRJ.find_clip(clips, fname)
+    return (clips[i] if i >= 0 else None), clips
+
+
+def _load_spec(outdir: Path, entry: dict) -> dict:
+    base = entry.get("base") or os.path.splitext(entry.get("file", ""))[0]
+    f = _safe_under(outdir, base + ".edit.json")
+    try:
+        return json.loads(f.read_text(encoding="utf-8")) if f and f.is_file() else {}
+    except (OSError, ValueError):
+        return {}
+
+
+@app.get("/api/clips/{job_id}/{fname}")
+def clip_detail(job_id: str, fname: str):
+    """One clip with its edit spec: words (for the transcript editor), cuts, style, boxes."""
+    outdir = _safe_under(JOBS_DIR, job_id)
+    if not outdir or not outdir.is_dir():
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    entry, _ = _clip_entry(outdir, fname)
+    if not entry:
+        return JSONResponse({"error": "clip not found"}, status_code=404)
+    return {**_decorate(dict(entry)), "spec": _load_spec(outdir, entry)}
+
+
+@app.post("/api/clips/{job_id}/{fname}/edit")
+def clip_edit(job_id: str, fname: str, req: ClipEditReq):
+    """Re-render a clip as a NEW version (the original stays). Supports trim, caption word
+    corrections, transcript cuts (remove words/ranges), template/aspect/reframe/style/brand
+    changes and hook text."""
+    outdir, tw, dur, source, meta, err = _job_context(job_id)
+    if err:
+        return err
+    entry, _ = _clip_entry(outdir, fname)
+    if not entry:
+        return JSONResponse({"error": "clip not found"}, status_code=404)
+    spec = _load_spec(outdir, entry)
+    start = max(0.0, float(req.start if req.start is not None else spec.get("start", entry["start"])))
+    end = float(req.end if req.end is not None else spec.get("end", entry["end"]))
+    if dur:
+        end = min(end, dur)
+    if end - start < 1.0:
+        return JSONResponse({"error": "clip is too short"}, status_code=400)
+    if end - start > 600:
+        return JSONResponse({"error": "clip is too long (max 600 s)"}, status_code=400)
+    prof = SRC.get_profile(SOURCES_DIR, meta.get("source_slug", ""))
+    if prof and end - start > prof["max_s"]:
+        end = start + prof["max_s"]
+
+    # words: transcript, overlaid with this clip's earlier corrections and hidden words
+    prev = {round(w["start"], 2): w for w in spec.get("words", [])}
+    words = [dict(prev.get(round(w["start"], 2), w)) for w in tw]
+    if prev:
+        lo, hi = min(prev), max(prev)
+        words = [w for w in words if not (lo <= round(w["start"], 2) <= hi and round(w["start"], 2) not in prev)]
+    for ed in req.word_edits or []:
+        try:
+            t, txt = float(ed["start"]), " ".join(str(ed.get("word", "")).split())[:40]
+        except (KeyError, TypeError, ValueError):
+            continue
+        near = min(words, key=lambda w: abs(w["start"] - t), default=None)
+        if near and abs(near["start"] - t) <= 0.05:
+            if txt:
+                near["word"] = txt
+            else:
+                words.remove(near)
+    cuts = [] if req.reset_cuts else [tuple(c) for c in spec.get("cuts", [])]
+    for t in req.remove_words or []:
+        try:
+            near = min(words, key=lambda w: abs(w["start"] - float(t)), default=None)
+            if near and abs(near["start"] - float(t)) <= 0.05:
+                cuts.append((near["start"], near["end"]))
+        except (TypeError, ValueError):
+            continue
+    for r in req.remove_ranges or []:
+        try:
+            a, b = float(r[0]), float(r[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if b > a:
+            cuts.append((a, b))
+    cuts = CUTS.merge_ranges(cuts)
+
+    dflt = BRAND.load(str(SETTINGS_DIR))["defaults"]
+    opts = _clean_opts(
+        req.aspects or spec.get("aspects"), req.reframe or spec.get("reframe"),
+        req.cam_box if req.cam_box is not None else spec.get("cam_box"),
+        req.game_box if req.game_box is not None else spec.get("game_box"),
+        req.style if req.style is not None else spec.get("style"),
+        req.silence_ms if req.silence_ms is not None else spec.get("silence_ms", 0),
+        req.remove_fillers if req.remove_fillers is not None else spec.get("remove_fillers", False),
+        dflt)
+    if req.title is not None:
+        title_on, title = bool(req.title.strip()), req.title.strip()[:80]
+    else:
+        title_on, title = bool(spec.get("show_title", True)), entry.get("title", "")
+    clip = {k: v for k, v in entry.items()
+            if k in ("score", "hook", "flow", "value", "trend", "score_reason", "scores_estimated", "source")}
+    clip.update({"start": start, "end": end, "title": title or entry.get("title", "clip"),
+                 "reason": "edited from " + entry["file"]})
+    ver = int(entry.get("version", 1)) + 1
+    out = _render_version(outdir, job_id, meta, source, words, clip, opts,
+                          req.caption_style or spec.get("caption_style", "karaoke"), title_on,
+                          req.nvenc, cuts=cuts, parent=entry.get("base"), version=ver)
+    if isinstance(out, dict):  # remember corrected words so the next edit keeps them
+        sp = _load_spec(outdir, out)
+        sp["words"] = [w for w in words if w["end"] > start and w["start"] < end]
+        (outdir / (out["base"] + ".edit.json")).write_text(json.dumps(sp), encoding="utf-8")
+    return out
+
+
+@app.delete("/api/clips/{job_id}/{fname}")
+def clip_delete(job_id: str, fname: str):
+    """Delete one clip version (all aspects, srt, poster). Other versions are untouched."""
+    outdir = _safe_under(JOBS_DIR, job_id)
+    if not outdir or not outdir.is_dir():
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    entry, err = PRJ.delete_clip(str(outdir.resolve()), fname)
+    if err:
+        return JSONResponse({"error": err}, status_code=404)
+    if job_id in JOBS:
+        JOBS[job_id]["clips"] = PRJ.load_clips(str(outdir))
+    return {"deleted": entry["file"]}
+
+
+@app.get("/api/clips/{job_id}/{fname}/export")
+def clip_export(job_id: str, fname: str):
+    """Download URLs for one clip: every aspect mp4, .srt and .youtube.txt (created if absent)."""
+    outdir = _safe_under(JOBS_DIR, job_id)
+    if not outdir or not outdir.is_dir():
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    entry, _ = _clip_entry(outdir, fname)
+    if not entry:
+        return JSONResponse({"error": "clip not found"}, status_code=404)
+    base = entry.get("base") or os.path.splitext(entry["file"])[0]
+    yt = outdir / (base + ".youtube.txt")
+    if not yt.exists():
+        yt.write_text(PRJ.default_youtube_txt(entry), encoding="utf-8")
+
+    def url(n):
+        return f"/clips/{job_id}/{n}"
+
+    files = entry.get("files") or {"9:16": entry["file"]}
+    srt = entry.get("srt") or base + ".srt"
+    return {"mp4": {a: url(f) for a, f in files.items()},
+            "srt": url(srt) if (outdir / srt).exists() else None, "youtube_txt": url(yt.name)}
+
+
+# ---------------- projects ----------------
+
+@app.get("/api/projects")
+def projects_list():
+    items = PRJ.list_projects(str(JOBS_DIR))
+    for it in items:
+        j = JOBS.get(it["id"])
+        if j and j["status"] == "running":
+            it["status"] = "running"
+    return items
+
+
+@app.get("/api/projects/{pid}")
+def projects_get(pid: str):
+    s = PRJ.summary(str(JOBS_DIR), pid)
+    if not s:
+        return JSONResponse({"error": "project not found"}, status_code=404)
+    clips = PRJ.load_clips(str(JOBS_DIR / pid))
+    return {**s, "clips": [_decorate(c) for c in clips]}
+
+
+@app.put("/api/projects/{pid}")
+def projects_rename(pid: str, body: dict):
+    s, err = PRJ.rename(str(JOBS_DIR), pid, body.get("title"))
+    if err:
+        return JSONResponse({"error": err}, status_code=404 if err == "project not found" else 400)
+    return s
+
+
+@app.delete("/api/projects/{pid}")
+def projects_delete(pid: str, confirm: bool = False):
+    """Deletes the project's own folder (clips, transcript, meta). NEVER the source video.
+    Requires ?confirm=true."""
+    j = JOBS.get(pid)
+    ok, err, code = PRJ.delete_project(str(JOBS_DIR), pid, confirm,
+                                       running=bool(j and j["status"] == "running"))
+    if not ok:
+        return JSONResponse({"error": err}, status_code=code)
+    JOBS.pop(pid, None)
+    return {"deleted": pid}
+
+
+@app.get("/api/projects/{pid}/export.zip")
+def projects_zip(pid: str):
+    """Export all: every clip's mp4(s) + .srt + .youtube.txt in one zip."""
+    import tempfile
+    from starlette.background import BackgroundTask
+    pdir = PRJ.project_dir(str(JOBS_DIR), pid)
+    if not pdir:
+        return JSONResponse({"error": "project not found"}, status_code=404)
+    fd, tmp = tempfile.mkstemp(suffix=".zip")
+    os.close(fd)
+    if PRJ.build_zip(pdir, tmp) == 0:
+        os.remove(tmp)
+        return JSONResponse({"error": "no clips to export"}, status_code=404)
+    return FileResponse(tmp, media_type="application/zip", filename=f"{pid}.zip",
+                        background=BackgroundTask(os.remove, tmp))
+
+
+# ---------------- settings / brand kit ----------------
+
+@app.get("/api/options")
+def options():
+    return {"caption_templates": list(TEMPLATE_NAMES),
+            "caption_template_info": {k: {"mode": v["mode"], "font": v["font"]} for k, v in CAPTION_PRESETS.items()},
+            "aspects": {k: {"width": w, "height": h} for k, (w, h) in LAY.ASPECTS.items()},
+            "reframes": list(LAY.REFRAMES), "positions": list(LAY.POSITIONS),
+            "logo_positions": list(BRAND.LOGO_POS)}
+
+
+@app.get("/api/settings")
+def settings_get():
+    return BRAND.load(str(SETTINGS_DIR))
+
+
+@app.put("/api/settings")
+def settings_put(body: dict):
+    s, errs = BRAND.save(str(SETTINGS_DIR), body)
+    return s if s else _err(errs)
 
 
 @app.get("/api/library")
@@ -476,7 +834,7 @@ def job_status(job_id: str):
     if cj and cj.exists():
         clips = json.loads(cj.read_text(encoding="utf-8"))
         for c in clips:
-            c["poster"] = os.path.splitext(c["file"])[0] + ".jpg"
+            _decorate(c)
         return {"status": "done", "stage": "Done", "pct": 100, "eta": 0, "clips": clips}
     return JSONResponse({"error": "not found"}, status_code=404)
 
