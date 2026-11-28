@@ -1,4 +1,4 @@
-import { h, api, icon, clear, toast, fmtDur, thumbEl, capPicker, capSample, CAPS, seg, switchEl, aspectIcon, store, LLMS, skeletons, fmtDate } from "./core.js";
+import { capPreview, h, api, icon, clear, toast, fmtDur, thumbEl, capPicker, capSample, CAPS, seg, switchEl, aspectIcon, store, LLMS, skeletons, fmtDate } from "./core.js";
 
 const LENGTHS = [["20,90", "Auto, up to 90 s"], ["10,30", "Under 30 s"], ["30,60", "30 to 60 s"], ["60,90", "60 to 90 s"], ["90,180", "90 s to 3 min"], ["180,600", "Over 3 min"]];
 
@@ -91,17 +91,9 @@ export async function render(page) {
     h("input", { class: "input", placeholder: "For example: funniest moments, arguments, money tips", maxlength: 300, oninput: (e) => (st.prompt = e.target.value) }));
 
   // ---- options ----
-  const prev = h("div", { class: "cap-preview", "aria-hidden": "true" });
-  let hi = 0;
-  const line = h("div", { class: `line ${opts.position}` });
-  prev.append(line);
-  const words = ["Watch", "what", "happens", "next"];
-  const drawPrev = () => {
-    clear(line).append(capSample(opts.caption_style, words, hi % words.length));
-    line.className = `line ${opts.position}`;
-  };
-  drawPrev();
-  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) timers.push(setInterval(() => { hi++; drawPrev(); }, 700));
+  const cp = capPreview(() => ({ id: opts.caption_style, position: opts.position }));
+  const prev = cp.el;
+  const drawPrev = cp.redraw;
 
   const aspectChecks = [];
   ["9:16", "1:1", "16:9"].forEach((a) => aspectChecks.push([a, null]));
@@ -174,5 +166,5 @@ export async function render(page) {
       h("p", { class: "hero-sub" }, "Paste a link or drop a file. Clips are found, scored and captioned on this computer, and nothing is uploaded.")),
     h("div", { class: "home" }, h("div", { class: "stack-lg" }, drop, h("div", { class: "panel" }, promptField), recent), optsPanel));
   input.focus();
-  return { destroy() { timers.forEach(clearInterval); clearTimeout(infoTimer); window.removeEventListener("pywebviewready", pickReady); } };
+  return { destroy() { cp.stop(); timers.forEach(clearInterval); clearTimeout(infoTimer); window.removeEventListener("pywebviewready", pickReady); } };
 }

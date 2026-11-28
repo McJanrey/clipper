@@ -81,6 +81,17 @@ class Api(unittest.TestCase):
         self.assertEqual(self.c.get("/api/settings").json()["defaults"]["aspects"], ["9:16", "1:1"])
         self.assertEqual(self.c.put("/api/settings", json={"brand": {"primary": "nope"}}).status_code, 400)
 
+    def test_brand_logo_served_from_settings_dir_only(self):
+        self.assertEqual(self.c.get("/api/brand/logo").status_code, 404)
+        png = Path(self.tmp.name) / "mylogo.png"
+        png.write_bytes(b"PNG")
+        s = self.c.put("/api/settings", json={"brand": {"logo": str(png)}}).json()
+        self.assertEqual(s["brand"]["logo"], "brand_logo.png")  # copied, not referenced
+        r = self.c.get("/api/brand/logo")
+        self.assertEqual((r.status_code, r.content[:4]), (200, b"PNG"))
+        server.BRAND.save(str(server.SETTINGS_DIR), {"brand": {"logo": "../source.mp4"}})  # a path outside is rejected
+        self.assertNotEqual(self.c.get("/api/brand/logo").content[:1], b"x")
+
     def test_clean_opts_clamps(self):
         d = server.BRAND.DEFAULTS["defaults"]
         o = server._clean_opts(["x"], "zoom", {"x": 5}, None, {"size": 99, "primary": "bad", "position": "top",

@@ -225,3 +225,21 @@ export function thumbEl(src, fallbackIcon = "film", dur) {
   if (dur) t.append(h("span", { class: "dur" }, fmtDur(dur)));
   return t;
 }
+
+// Looping sample caption in a 9:16 frame; redraw() after the template/position/size changes.
+export function capPreview(get) {
+  const el = h("div", { class: "cap-preview", "aria-hidden": "true" });
+  const line = h("div", { class: "line" });
+  el.append(line);
+  const words = ["Watch", "what", "happens", "next"];
+  let hi = 0, timer = null;
+  const redraw = () => {
+    const s = get();
+    clear(line).append(capSample(s.id, words, hi % words.length));
+    line.className = `line ${s.position || "bottom"}`;
+    line.style.fontSize = `${17 * (s.size || 1)}px`;
+  };
+  redraw();
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) timer = setInterval(() => { hi++; redraw(); }, 700);
+  return { el, redraw, stop: () => clearInterval(timer) };
+}

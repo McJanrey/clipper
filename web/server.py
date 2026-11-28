@@ -819,6 +819,16 @@ def settings_put(body: dict):
     return s if s else _err(errs)
 
 
+@app.get("/api/brand/logo")
+def brand_logo():
+    """The saved brand-kit logo (for the Settings preview). Only ever a file inside the settings dir."""
+    name = BRAND.load(str(SETTINGS_DIR))["brand"].get("logo", "")
+    f = _safe_under(SETTINGS_DIR, name) if name else None
+    if not f or not f.is_file():
+        return JSONResponse({"error": "no logo saved"}, status_code=404)
+    return FileResponse(str(f))
+
+
 @app.get("/api/library")
 def library():
     """List past jobs (persisted on disk) newest first, for the Library view."""

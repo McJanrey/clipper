@@ -25,6 +25,12 @@ export async function ytText(pid, c) {
 
 const BARS = [["hook", "Hook"], ["flow", "Flow"], ["value", "Value"], ["trend", "Trend"]];
 
+export function scoreBars(c) {
+  return c.hook == null ? null : h("div", { class: "mini", title: c.score_reason || "" }, BARS.map(([k, l]) =>
+    h("div", { class: (c[k] || 0) >= 85 ? "hi" : "" }, h("span", { class: "lab" }, l, h("b", null, String(c[k] ?? 0))),
+      h("span", { class: "track" }, h("i", { style: { width: `${Math.max(0, Math.min(100, c[k] || 0))}%`, display: "block" } })))));
+}
+
 export function clipCard(pid, fam, onChange) {
   const c = fam.latest;
   const media = h("div", { class: "media" });
@@ -49,9 +55,7 @@ export function clipCard(pid, fam, onChange) {
   if (fam.list.length > 1) media.append(h("span", { class: "chip ver mono" }, `v${c.version || 1}`));
   if (c.duration) media.append(h("span", { class: "dur" }, fmtDur(c.duration)));
 
-  const bars = c.hook == null ? null : h("div", { class: "mini", title: c.score_reason || "" }, BARS.map(([k, l]) =>
-    h("div", { class: (c[k] || 0) >= 85 ? "hi" : "" }, h("span", { class: "lab" }, l, h("b", null, String(c[k] ?? 0))),
-      h("span", { class: "track" }, h("i", { style: { width: `${Math.max(0, Math.min(100, c[k] || 0))}%`, display: "block" } })))));
+  const bars = scoreBars(c);
 
   const dl = h("button", { class: "btn icon-btn sm", "aria-label": "Download", title: "Download", "aria-haspopup": "menu", onclick: () => {
     const items = Object.entries(c.files || { "9:16": c.file }).map(([a, f]) => ({ label: `Video ${a}`, icon: "film", href: clipUrl(pid, f), download: true }));

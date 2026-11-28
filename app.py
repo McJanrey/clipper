@@ -37,6 +37,18 @@ def _wait_up(url, timeout=20):
     return False
 
 
+class Api:
+    """Exposed to the page as window.pywebview.api: a native file picker (browsers hide real paths)."""
+
+    def pick_file(self, kind="video"):
+        import webview
+        types = {"video": ("Video files (*.mp4;*.mkv;*.mov;*.webm;*.avi;*.ts)", "All files (*.*)"),
+                 "image": ("Images (*.png;*.jpg;*.jpeg;*.webp)",)}.get(kind, ("All files (*.*)",))
+        mode = webview.FileDialog.OPEN if hasattr(webview, "FileDialog") else webview.OPEN_DIALOG
+        res = webview.windows[0].create_file_dialog(mode, allow_multiple=False, file_types=types)
+        return res[0] if res else ""
+
+
 def main():
     from clipper.pick import ensure_ollama
     from clipper.version import VERSION
@@ -72,7 +84,7 @@ def main():
     webview.create_window(
         f"Clipper {VERSION}",
         f"http://127.0.0.1:{port}/",
-        width=1320, height=880, min_size=(960, 640),
+        width=1320, height=880, min_size=(1100, 700), js_api=Api(), background_color="#08090a",
     )
     webview.start()  # blocks until the window is closed
 

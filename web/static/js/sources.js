@@ -1,0 +1,151 @@
+import { h, api, icon, clear, toast, modal, confirmDialog, skeletons, emptyState, errorState, store, fmtNum } from "./core.js";
+import { projectCard } from "./projects.js";
+
+const BLANK = { name: "", channel_url: "", links: [], credit_template: "Clip from {name}, full video: {link}", hashtags: [], description_template: "{title}\n\n{credit}\n\n{hashtags}", min_s: 15, max_s: 59, min_score: 72, caption_style: "karaoke", prompt: "", notes: "", policy: "" };
+
+export async function render(page) {
+  let poll = null, destroyed = false;
+  const list = h("div", { class: "pgrid", style: { gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))" } }, skeletons(3, "skel", { height: "160px", borderRadius: "12px" }));
+  const queue = h("div"), projects = h("div"), tracker = h("div");
+  let capIds = ["karaoke"];
+  try { capIds = (await api("/api/options")).caption_templates; } catch { /* the form falls back to karaoke */ }
+
+  page.append(
+    h("div", { class: "page-head" }, h("div", null, h("h1", null, "Sources"), h("p", null, "Profiles for the channels you clip. Running a source processes its links one at a time and packages each clip for YouTube Shorts. You upload by hand.")),
+      h("div", { class: "actions" }, h("button", { class: "btn primary", onclick: () => form(null) }, icon("plus"), "New source"))),
+    h("div", { class: "stack-lg" }, list, queue, projects, tracker));
+
+  async function loadList() {
+    let items;
+    try { items = await api("/api/sources"); } catch (e) { clear(list).append(errorState(e.message, loadList)); return; }
+    clear(list);
+    if (!items.length) { list.replaceWith(h("div", { id: "empty-src" }, emptyState({ ic: "tv", title: "No sources yet", text: "A source holds the links you want to clip, the credit line, hashtags and the permission note for one channel.", action: h("button", { class: "btn primary", onclick: () => form(null) }, icon("plus"), "New source") }))); return; }
+    items.forEach((p) => list.append(h("article", { class: "card scard" },
+      h("div", null, h("h3", null, p.name), h("p", { class: "muted num", style: { marginTop: "2px" } }, `${p.links.length} ${p.links.length === 1 ? "link" : "links"}, ${p.min_s} to ${p.max_s} s, score ${p.min_score}+`)),
+      p.policy ? h("p", { class: "muted", style: { display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" } }, p.policy)
+        : h("span", { class: "chip" }, icon("info"), "No permission noted"),
+      h("div", { class: "row wrap" },
+        h("button", { class: "btn primary sm", onclick: () => run(p) }, icon("play"), "Run"),
+        h("button", { class: "btn sm", onclick: () => showProjects(p) }, icon("folder"), "Clips"),
+        h("button", { class: "btn sm", onclick: () => form(p) }, icon("pencil"), "Edit"),
+        h("button", { class: "btn sm danger", onclick: async () => {
+          if (!(await confirmDialog({ title: `Delete "${p.name}"?`, body: "The profile is removed. Clips already made and tracker rows are kept.", confirm: "Delete source", danger: true }))) return;
+          try { await api(`/api/sources/${p.slug}`, { method: "DELETE" }); toast("Source deleted"); render(clear(page)); } catch (e) { toast(e.message, "error"); }
+        } }, icon("trash"), "Delete"))));
+  }
+
+  // ---- run queue ----
+  async function run(p) {
+    try {
+      const d = await api(`/api/sources/${p.slug}/run`, { method: "POST" });
+      store.set("batch", { id: d.id, name: p.name }); toast(`Running ${p.name}`);
+      watchBatch();
+    } catch (e) { toast(e.message, "error"); }
+  }
+  async function watchBatch() {
+    clearInterval(poll);
+    const saved = store.get("batch", null);
+    if (!saved) { clear(queue); return; }
+    const tick = async () => {
+      if (destroyed) return;
+      let b;
+      try { b = await api(`/api/batches/${saved.id}`); } catch { store.set("batch", null); clear(queue); clearInterval(poll); return; }
+      const failed = b.items.filter((x) => x.status === "failed").length, done = b.items.filter((x) => x.status === "done").length;
+      const fin = b.status === "done";
+      clear(queue).append(h("section", { class: "panel stack", "aria-live": "polite" },
+        h("div", { class: "row between wrap" }, h("div", null, h("h2", null, fin ? `Finished ${saved.name}` : `Running ${saved.name}`), h("p", { class: "sub num" }, `${done} done, ${failed} failed, ${b.items.length - done - failed} waiting`)),
+          fin ? h("button", { class: "btn sm", onclick: () => { store.set("batch", null); clear(queue); } }, "Dismiss") : null),
+        h("div", { class: "stack", style: { gap: "8px" } }, b.items.map((it, i) => h("div", { class: "qitem" },
+          h("div", { class: "row" }, h("i", { class: `status-dot ${it.status === "done" ? "pos" : it.status === "failed" ? "neg" : it.status === "running" ? "run" : ""}` }),
+            h("span", { class: "u", title: it.url }, `${i + 1}. ${it.url}`), h("span", { class: "muted num" }, it.status === "done" ? `${it.clips} clips` : it.status)),
+          h("div", { class: `bar ${it.status === "failed" ? "fail" : it.status === "done" ? "done" : ""}` }, h("i", { style: { width: `${+it.pct || 0}%` } })),
+          h("p", { class: "hint" }, it.error || it.stage || ""),
+          it.job_id && it.status !== "queued" ? h("a", { class: "btn sm", style: { justifySelf: "start" }, href: `#/project/${it.job_id}` }, "Open project") : null)))));
+      if (fin) { clearInterval(poll); loadTracker(); }
+    };
+    poll = setInterval(tick, 2000); tick();
+  }
+
+  async function showProjects(p) {
+    clear(projects).append(h("div", { class: "section-title" }, h("span", null, `${p.name}: projects`), h("button", { class: "btn ghost sm", onclick: () => clear(projects) }, icon("x"), "Close")), h("div", { class: "pgrid" }, skeletons(3, "skel", { height: "200px", borderRadius: "12px" })));
+    projects.scrollIntoView({ behavior: "smooth", block: "start" });
+    try {
+      const all = (await api("/api/projects")).filter((x) => x.source_slug === p.slug);
+      const grid = projects.querySelector(".pgrid"); clear(grid);
+      if (!all.length) projects.replaceChild(emptyState({ ic: "folder", title: "No projects for this source", text: "Run the source to make some." }), grid);
+      else all.forEach((x) => grid.append(projectCard(x, { onChange: () => showProjects(p) })));
+    } catch (e) { clear(projects).append(errorState(e.message, () => showProjects(p))); }
+  }
+
+  // ---- form ----
+  function form(p) {
+    const v = p ? { ...p } : { ...BLANK };
+    const f = (label, el, hint) => h("label", { class: "field" }, h("span", null, label), el, hint ? h("small", null, hint) : null);
+    const inp = (val, o = {}) => h("input", { class: "input", value: val ?? "", ...o });
+    const name = inp(v.name, { maxlength: 80 }), channel = inp(v.channel_url, { maxlength: 300, placeholder: "https://" });
+    const links = h("textarea", { class: "textarea", rows: 4, value: v.links.join("\n"), placeholder: "One link per line" });
+    const credit = inp(v.credit_template, { maxlength: 300 }), tags = inp(v.hashtags.map((t) => "#" + t).join(" "));
+    const desc = h("textarea", { class: "textarea", rows: 3, maxlength: 2000, value: v.description_template });
+    const mn = inp(v.min_s, { type: "number", min: 3, max: 179 }), mx = inp(v.max_s, { type: "number", min: 3, max: 179 }), sc = inp(v.min_score, { type: "number", min: 0, max: 100 });
+    const cap = h("select", { class: "select" }, capIds.map((c) => h("option", { value: c }, c))); cap.value = v.caption_style;
+    const prompt = inp(v.prompt, { maxlength: 500 });
+    const policy = h("textarea", { class: "textarea", rows: 3, maxlength: 1000, value: v.policy, placeholder: "Who allows clipping, the terms, a link to proof" });
+    const notes = h("textarea", { class: "textarea", rows: 3, maxlength: 2000, value: v.notes });
+    const err = h("p", { class: "hint", style: { color: "#ff8a8e", whiteSpace: "pre-line" }, role: "alert" });
+    const { close } = modal(h("div", { class: "dlg" }, h("h2", null, p ? `Edit ${p.name}` : "New source"),
+      h("div", { class: "grid cols-2" }, f("Name", name), f("Channel or stream URL", channel)),
+      f("Source video links", links, "One per line, http or https"),
+      h("div", { class: "grid cols-2" }, f("Credit line", credit, "Placeholders: {name} {link} {channel}"), f("Hashtags", tags, "Space or comma separated, up to 15")),
+      f("Description template", desc, "Placeholders: {title} {hashtags} {credit}"),
+      h("div", { class: "grid cols-4" }, f("Min length (s)", mn), f("Max length (s)", mx, "Capped at 179"), f("Min score", sc), f("Caption template", cap)),
+      f("Steering prompt", prompt),
+      h("div", { class: "grid cols-2" }, f("Clipping permission", policy, "Shown on the source card"), f("Notes", notes)),
+      err,
+      h("div", { class: "foot" }, h("button", { class: "btn", onclick: () => close() }, "Cancel"), h("button", { class: "btn primary", onclick: async (e) => {
+        const btn = e.currentTarget; btn.setAttribute("aria-busy", "true");
+        const body = { name: name.value, channel_url: channel.value.trim(), links: links.value.split("\n"), credit_template: credit.value, hashtags: tags.value, description_template: desc.value,
+          min_s: mn.value, max_s: mx.value, min_score: sc.value, caption_style: cap.value, prompt: prompt.value, policy: policy.value, notes: notes.value, time_spent_min: p ? p.time_spent_min : 0 };
+        try { await api(p ? `/api/sources/${p.slug}` : "/api/sources", { method: p ? "PUT" : "POST", body }); close(); toast("Source saved"); render(clear(page)); }
+        catch (er) { err.textContent = er.message.split(", ").join("\n"); btn.removeAttribute("aria-busy"); }
+      } }, "Save source"))), { wide: true, label: "Source profile" });
+    name.focus();
+  }
+
+  // ---- tracker ----
+  let trData = { rows: [], stats: { per_source: {} } }, sort = "clip";
+  async function loadTracker() {
+    clear(tracker).append(h("div", { class: "skel", style: { height: "160px", borderRadius: "12px" } }));
+    try { trData = await api("/api/tracker"); } catch (e) { clear(tracker).append(errorState(e.message, loadTracker)); return; }
+    drawTracker();
+  }
+  function drawTracker() {
+    const per = trData.stats.per_source, rows = trData.rows.slice();
+    if (sort === "views") rows.sort((a, b) => (+b.views || 0) - (+a.views || 0));
+    const stat = (slug, s) => h("div", { class: "card stat" }, h("div", null, h("div", { class: "lab" }, s.name), h("div", { class: "big" }, fmtNum(s.avg_views)), h("div", { class: "faint", style: { fontSize: "12px" } }, "average views per Short")),
+      h("div", { class: "kv" }, h("span", null, h("b", null, s.clips), " clips"), h("span", null, h("b", null, s.posted), " posted"), h("span", null, h("b", null, fmtNum(s.views)), " views"), h("span", null, h("b", null, fmtNum(s.likes)), " likes"), h("span", null, h("b", null, `+${fmtNum(s.subs)}`), " subs"), h("span", null, h("b", null, s.views_per_hour ?? "n/a"), " views per hour")),
+      h("label", { class: "field" }, h("span", null, "Time spent (minutes)"), h("input", { class: "input sm", type: "number", min: 0, value: +s.time_spent_min || 0, onchange: async (e) => {
+        try { await api(`/api/sources/${slug}/time`, { method: "PUT", body: { minutes: e.target.value } }); toast("Saved"); loadTracker(); } catch (er) { toast(er.message, "error"); }
+      } })));
+    const cell = (r, f, type = "text", w = "") => h("td", null, h("input", { class: "input", type, value: r[f] ?? "", "data-f": f, "aria-label": f.replace("_", " "), style: w ? { width: w } : {} }));
+    const body = h("tbody", null, rows.map((r) => {
+      const tr = h("tr", null, h("td", { style: { maxWidth: "200px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: r.clip_file }, r.clip_file),
+        h("td", null, (per[r.source] || {}).name || r.source), cell(r, "posted_url", "text", "200px"), cell(r, "posted_date", "date", "140px"), cell(r, "views", "number", "90px"), cell(r, "likes", "number", "80px"), cell(r, "subs_gained", "number", "80px"),
+        h("td", null, h("button", { class: "btn sm", onclick: async () => {
+          const b = { clip_file: r.clip_file, source: r.source };
+          tr.querySelectorAll("input").forEach((i) => (b[i.dataset.f] = i.value));
+          try { await api("/api/tracker/row", { method: "PUT", body: b }); toast("Saved"); loadTracker(); } catch (er) { toast(er.message, "error"); }
+        } }, "Save")));
+      return tr;
+    }));
+    clear(tracker).append(h("section", { class: "stack" },
+      h("div", { class: "section-title" }, h("span", null, "Growth tracker"),
+        h("label", { class: "row muted" }, "Sort", h("select", { class: "select sm", style: { width: "160px" }, onchange: (e) => { sort = e.target.value; drawTracker(); } }, h("option", { value: "clip" }, "By clip"), h("option", { value: "views", selected: sort === "views" }, "Best performers")))),
+      h("p", { class: "muted" }, "Log each Short you post. Rows are stored in clips/sources/tracker.csv."),
+      Object.keys(per).length ? h("div", { class: "stat-grid" }, Object.entries(per).map(([k, s]) => stat(k, s))) : null,
+      rows.length ? h("div", { class: "table-wrap" }, h("table", null, h("thead", null, h("tr", null, ["Clip", "Source", "Posted URL", "Date", "Views", "Likes", "Subs gained", ""].map((t) => h("th", null, t)))), body))
+        : emptyState({ ic: "chart", title: "No tracked clips yet", text: "Clips from a run show up here once a source has produced them." })));
+  }
+
+  await loadList(); watchBatch(); loadTracker();
+  return { destroy() { destroyed = true; clearInterval(poll); } };
+}
