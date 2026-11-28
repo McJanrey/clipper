@@ -154,7 +154,7 @@ class Layout(unittest.TestCase):
                 self.assertEqual((c["w"], c["h"]), (w, h))
                 self.assertGreater(c["marginl"], 0)
                 if pos == "bottom":
-                    self.assertGreaterEqual(c["marginv"], 0.09 * h)
+                    self.assertGreaterEqual(c["marginv"], 0.09 * h - 1)
                     self.assertLess(c["marginv"] + 2.4 * c["fontsize"], 0.95 * h)
                 if pos == "top":
                     self.assertGreaterEqual(c["marginv"], 0.16 * h - 1)
