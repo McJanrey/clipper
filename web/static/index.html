@@ -32,6 +32,7 @@ tailwind.config = {
       <a class="nav-item flex flex-col items-center gap-1 py-3 hover:text-brand" data-view="home">🏠<span>Home</span></a>
       <a class="nav-item flex flex-col items-center gap-1 py-3 hover:text-brand" data-view="library">📚<span>Library</span></a>
       <a class="nav-item flex flex-col items-center gap-1 py-3 hover:text-brand" data-view="sources">📺<span>Sources</span></a>
+      <a class="nav-item flex flex-col items-center gap-1 py-3 hover:text-brand" data-view="live">🔴<span>Live</span></a>
       <a class="nav-item flex flex-col items-center gap-1 py-3 hover:text-brand" data-view="home">⚙️<span>Settings</span></a>
     </nav>
   </aside>
@@ -271,6 +272,32 @@ tailwind.config = {
       </div>
     </section>
 
+    <!-- LIVE (Twitch auto-clipping) -->
+    <section id="view-live" class="hidden px-8 py-10 max-w-6xl mx-auto">
+      <h2 class="text-2xl font-bold mb-1">Live clipping</h2>
+      <p class="text-gray-500 text-sm mb-4">Watches public Twitch channels (read-only, no login), records while they are live, and clips each finished chunk. Nothing is uploaded anywhere.</p>
+      <div id="live-warn" class="hidden mb-4 px-4 py-2 rounded-lg bg-amber-900/40 border border-amber-600 text-amber-200 text-sm"></div>
+      <div class="bg-ink-850 border border-ink-800 rounded-xl p-4 mb-5 flex flex-wrap gap-2 items-end text-sm">
+        <label class="flex flex-col text-xs text-gray-400">Channel login
+          <input id="lv-login" maxlength="25" placeholder="e.g. somestreamer" class="mt-1 px-3 py-2 rounded-md bg-ink-800 border border-ink-700 text-gray-100" /></label>
+        <label class="flex flex-col text-xs text-gray-400">Chunk (min)
+          <input id="lv-chunk" type="number" min="1" max="60" value="10" class="mt-1 w-20 px-3 py-2 rounded-md bg-ink-800 border border-ink-700 text-gray-100" /></label>
+        <label class="flex flex-col text-xs text-gray-400">Min score
+          <input id="lv-score" type="number" min="0" max="100" value="72" class="mt-1 w-20 px-3 py-2 rounded-md bg-ink-800 border border-ink-700 text-gray-100" /></label>
+        <label class="flex flex-col text-xs text-gray-400">Max clips / stream
+          <input id="lv-max" type="number" min="1" max="200" value="20" class="mt-1 w-24 px-3 py-2 rounded-md bg-ink-800 border border-ink-700 text-gray-100" /></label>
+        <label class="flex flex-col text-xs text-gray-400">Source profile
+          <select id="lv-src" class="mt-1 px-3 py-2 rounded-md bg-ink-800 border border-ink-700 text-gray-100"><option value="">(none, default credit)</option></select></label>
+        <button id="lv-add" class="px-4 py-2 rounded-md bg-brand text-ink-950 font-semibold">Add channel</button>
+        <span id="lv-err" class="text-red-400 text-xs"></span>
+      </div>
+      <div id="lv-list" class="grid gap-4 md:grid-cols-2"></div>
+      <h3 class="text-lg font-bold mt-8 mb-2">Recent activity</h3>
+      <div id="lv-events" class="text-xs text-gray-400 space-y-1"></div>
+      <h3 class="text-lg font-bold mt-8 mb-2">Sessions</h3>
+      <div id="lv-sessions" class="grid gap-3 md:grid-cols-2"></div>
+    </section>
+
     <!-- LIBRARY -->
     <section id="view-library" class="hidden px-8 py-10">
       <h2 class="text-2xl font-bold mb-1">Library</h2>
@@ -337,5 +364,6 @@ tailwind.config = {
 <div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 bg-ink-800 border border-ink-700 px-4 py-2 rounded-lg text-sm z-50"></div>
 
 <script src="/static/app.js"></script>
+<script src="/static/live.js"></script>
 </body>
 </html>

@@ -303,10 +303,13 @@ class Manager:
         for login, st in self.status_by.items():
             ch = self.wl.channels.get(login)
             if ch and ch["enabled"] and st["live"] and login not in self.active and login not in self.suppress \
-                    and st["known"] and not paused and self._recording_count() < cfg["max_concurrent_recordings"]:
+                    and st["known"] and not paused and self._live_sessions() < cfg["max_concurrent_recordings"]:
                 self._new_session(login, ch)
         for login, sid in list(self.active.items()):
             self._service(sid, now, paused)
+
+    def _live_sessions(self):
+        return sum(1 for sid in self.active.values() if self.sessions[sid]["state"] == "live")
 
     def _recording_count(self):
         return sum(1 for r in self.rt.values() if r.get("rec") and r["rec"].alive())

@@ -88,6 +88,8 @@ document.querySelectorAll(".nav-item").forEach((n) => n.onclick = () => {
   $("#view-home").classList.toggle("hidden", v !== "home");
   $("#view-library").classList.toggle("hidden", v !== "library");
   $("#view-sources").classList.toggle("hidden", v !== "sources");
+  $("#view-live").classList.toggle("hidden", v !== "live");
+  if (v === "live") loadLive();
   if (v === "library") loadLibrary();
   if (v === "sources") loadSources();
 });
