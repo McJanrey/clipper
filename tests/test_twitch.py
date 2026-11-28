@@ -195,7 +195,7 @@ class Harness:
             "start": start, "end": start + 30, "score": 80, "file": "01_score80_x.mp4",
             "files": {"9:16": "01_score80_x.mp4"}, "base": "01_score80_x"}]}
 
-    def tick(self, adv=61):
+    def tick(self, adv=80):
         self.now += adv
         self.m.tick(self.now)
 
@@ -268,8 +268,8 @@ class ManagerTests(unittest.TestCase):
         self.assertIn("paused", v["warn"])
         self.assertTrue(self.m.status()["disk"]["paused"])
         self.h.free = 50.0
-        self.h.tick(70)
-        self.h.tick(70)
+        self.h.tick(80)
+        self.h.tick(80)
         self.assertTrue(self.m.session_view(self.m.sessions[sid])["recording"])
         self.assertEqual(self.m.sessions[sid]["run"], 2)
 
