@@ -42,6 +42,8 @@ async function route() {
   }
 }
 window.addEventListener("hashchange", route);
+// anything a handler forgot to catch still shows up for the user
+window.addEventListener("unhandledrejection", (e) => { toast((e.reason && e.reason.message) || "Something went wrong", "error"); });
 
 // side footer: version, update link
 const foot = $("#side-foot");

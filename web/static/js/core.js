@@ -97,7 +97,7 @@ export function confirmDialog({ title, body, confirm = "Confirm", danger = false
     const { dlg, close } = modal(h("div", { class: "dlg" },
       h("h2", null, title), h("p", { class: "muted" }, body),
       h("div", { class: "foot" },
-        h("button", { class: "btn", onclick: close }, "Cancel"),
+        h("button", { class: "btn", onclick: () => close() }, "Cancel"),
         h("button", { class: `btn ${danger ? "danger" : "primary"}`, autofocus: true, onclick: () => { ok = true; close(); } }, confirm))), { label: title });
     dlg.addEventListener("close", () => res(ok));
   });

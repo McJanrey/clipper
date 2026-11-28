@@ -89,7 +89,7 @@ export async function render(page) {
     h("datalist", { id: "fonts" }, FONTS.map((x) => h("option", { value: x }))),
     h("div", { class: "stack-lg", style: { maxWidth: "960px" } },
       panel("Brand kit", "Fonts and colours override the caption template. The logo is burned into every clip.",
-        h("div", { class: "grid", style: { gridTemplateColumns: "minmax(0, 1fr) 180px", alignItems: "start" } },
+        h("div", { class: "grid brand-grid" },
           h("div", { class: "stack" }, f("Caption font", fontIn, "Must be installed on this computer"),
             h("div", { class: "grid cols-2" }, colour("primary", "Highlight colour"), colour("secondary", "Text colour")),
             h("div", { class: "field" }, h("span", null, "Logo"), h("div", { class: "row wrap" }, h("div", { style: { flex: "1 1 240px" } }, pathIn), pickBtn,

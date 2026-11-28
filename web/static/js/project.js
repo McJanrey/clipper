@@ -102,6 +102,10 @@ export async function render(page, pid) {
     drawClips(p);
   }
 
+  const countLabel = (p) => {
+      const n = clipFamilies(p.clips || []).length, v = (p.clips || []).length;
+      return v > n ? `${n} ${n === 1 ? "clip" : "clips"}, ${v} versions` : `${n} ${n === 1 ? "clip" : "clips"}`;
+    };
   function drawHead(p) {
     const src = (p.source || "").replace(/^https?:\/\//, "").slice(0, 60);
     const rename = h("button", { class: "btn icon-btn sm ghost", "aria-label": "Rename project", title: "Rename", onclick: async () => {
@@ -112,7 +116,7 @@ export async function render(page, pid) {
     clear(head).append(h("div", { class: "proj-head" }, thumbEl(p.thumbnail, "film", p.duration),
       h("div", null, h("div", { class: "row" }, h("h1", null, p.title), rename),
         h("div", { class: "proj-meta" }, h("span", { class: "chip" }, h("i", { class: `status-dot ${dot}` }), label),
-          h("span", { class: "chip num" }, `${p.clip_count} ${p.clip_count === 1 ? "clip" : "clips"}`), h("span", { class: "chip" }, fmtDate(p.created)),
+          h("span", { class: "chip num" }, countLabel(p)), h("span", { class: "chip" }, fmtDate(p.created)),
           src ? h("span", { class: "chip", title: p.source }, src) : null)),
       h("div", { class: "row wrap" },
         p.clip_count ? h("a", { class: "btn", href: `/api/projects/${encodeURIComponent(pid)}/export.zip`, download: "" }, icon("archive"), "Export zip") : null,
@@ -129,7 +133,7 @@ export async function render(page, pid) {
       return;
     }
     const fams = clipFamilies(p.clips);
-    body.append(h("div", { class: "section-title" }, h("span", null, "Clips"), h("span", { class: "faint", style: { fontSize: "13px" } }, `${fams.length} sorted by score`)),
+    body.append(h("div", { class: "section-title" }, h("span", null, "Clips"), h("span", { class: "faint", style: { fontSize: "13px" } }, `Best score first`)),
       h("div", { class: "cgrid" }, fams.map((f) => clipCard(pid, f, load))));
   }
 
