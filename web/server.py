@@ -181,6 +181,8 @@ def _render_opts(req) -> dict:
 
 def _update_stage(line: str, job: dict):
     print(line, flush=True)
+    if "no clips found" in line:
+        job["no_clips"] = True  # a quiet chunk, not a crash
     st, pct = None, job["pct"]
     if "[fetch] downloading" in line:
         st, pct = "Downloading video", 8
@@ -271,10 +273,11 @@ def _run_subprocess(job_id, req, job, outdir):
     env = os.environ.copy()
     env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
     env["PYTHONUNBUFFERED"] = "1"  # stream child progress live instead of buffering
+    env["PYTHONIOENCODING"] = "utf-8"  # non-ASCII clip titles crash cp1252 pipes
     try:
         p = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, bufsize=1, env=env, creationflags=NO_WINDOW,
+            text=True, encoding="utf-8", errors="replace", bufsize=1, env=env, creationflags=NO_WINDOW,
         )
         for line in p.stdout:
             _update_stage(line.rstrip(), job)
@@ -1021,8 +1024,8 @@ def _live_process(spec: dict) -> dict:
         llm_model=os.environ.get("CLIPPER_LLM_MODEL", "llama3.1:8b"))
     _run_job(jid, req)
     outdir = JOBS_DIR / jid
-    # zero clips on a quiet chunk is normal; a missing transcript means the pipeline itself failed
-    ok = JOBS[jid]["status"] == "done" or (outdir / "transcript.json").exists()
+    # zero clips on a quiet chunk is normal (clip.py says so); anything else is a pipeline failure
+    ok = JOBS[jid]["status"] == "done" or bool(JOBS[jid].get("no_clips"))
     return {"ok": ok, "outdir": str(outdir), "clips": JOBS[jid]["clips"]}
 
 
