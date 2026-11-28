@@ -1,4 +1,4 @@
-import { h, api, icon, clear, toast, fmtTime, fmtDur, clipUrl, capPicker, capPreview, seg, switchEl, aspectIcon, menu, errorState, skeletons, copyText } from "./core.js";
+import { h, api, icon, clear, toast, fmtTime, fmtDur, clipUrl, capBlock, seg, switchEl, aspectIcon, menu, errorState, skeletons, copyText } from "./core.js";
 import { clipFamilies, scoreBars, ytText } from "./project.js";
 
 const PAD = 20; // seconds of context shown around the clip so the trim can be widened
@@ -148,12 +148,11 @@ export async function render(page, pid, fname) {
   const noTr = !tr || !words.length;
 
   // ---- settings ----
-  const capPrev = capPreview(() => ({ id: cur.caption, position: cur.position, size: cur.size }));
-  cleanups.push(capPrev.stop);
-  const changed = () => { capPrev.redraw(); dirty(); };
-  const posSeg = seg([["top", "Top"], ["middle", "Middle"], ["bottom", "Bottom"]], cur.position, (v) => { cur.position = v; changed(); }, "Caption position");
-  const size = h("input", { type: "range", min: 0.6, max: 1.6, step: 0.05, value: cur.size, "aria-label": "Caption size", oninput: (e) => { cur.size = +e.target.value; sizeVal.textContent = `${Math.round(cur.size * 100)}%`; changed(); } });
   const sizeVal = h("span", { class: "mono muted" }, `${Math.round(cur.size * 100)}%`);
+  const size = h("input", { type: "range", min: 0.6, max: 1.6, step: 0.05, value: cur.size, "aria-label": "Caption size", oninput: (ev) => { cur.size = +ev.target.value; sizeVal.textContent = `${Math.round(cur.size * 100)}%`; cb.setSize(cur.size); dirty(); } });
+  const cb = capBlock({ options: options.caption_templates, id: cur.caption, position: cur.position, size: cur.size, onId: (v) => { cur.caption = v; dirty(); }, onPos: (v) => { cur.position = v; dirty(); },
+    extra: h("div", { class: "stack", style: { gap: "4px" } }, h("div", { class: "row between" }, h("span", { class: "muted" }, "Size"), sizeVal), size) });
+  cleanups.push(cb.stop);
 
   const aspectEls = ["9:16", "1:1", "16:9"].map((a) => {
     const i = h("input", { type: "checkbox", checked: cur.aspects.includes(a), onchange: () => {
@@ -244,9 +243,7 @@ export async function render(page, pid, fname) {
       h("div", { class: "row between wrap" }, modeSeg, cutCount),
       box, h("p", { class: "hint" }, "Click a word to cut it, shift-click to cut a range. Faded words are outside the clip: click one to extend the trim to it.")),
     h("div", { class: "ed-settings" },
-      sect("Captions", null, h("div", { class: "grid", style: { gridTemplateColumns: "minmax(0,1fr) 120px", alignItems: "start" } }, capPicker(options.caption_templates, cur.caption, (v) => { cur.caption = v; changed(); }), capPrev.el),
-        h("div", { class: "row between wrap" }, h("span", { class: "muted" }, "Position"), posSeg),
-        h("div", { class: "stack", style: { gap: "4px" } }, h("div", { class: "row between" }, h("span", { class: "muted" }, "Size"), sizeVal), size)),
+      sect("Captions", null, cb.el),
       sect("Frame", null, h("div", { class: "field" }, h("span", null, "Output sizes"), h("div", { class: "checks" }, aspectEls)),
         h("div", { class: "field" }, h("span", null, "Reframe"), reframeSeg), camHost),
       sect("Hook and cleanup", null,

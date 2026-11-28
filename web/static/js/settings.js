@@ -1,4 +1,4 @@
-import { h, api, icon, clear, toast, seg, switchEl, aspectIcon, capPicker, capPreview, LLMS, store, errorState, skeletons } from "./core.js";
+import { h, api, icon, clear, toast, seg, switchEl, aspectIcon, capBlock, LLMS, store, errorState, skeletons } from "./core.js";
 
 const FONTS = ["Arial Black", "Impact", "Segoe UI", "Arial", "Verdana", "Tahoma", "Trebuchet MS", "Georgia", "Bahnschrift", "Franklin Gothic Heavy"];
 const CORNERS = [["top-left", "Top left"], ["top-right", "Top right"], ["bottom-left", "Bottom left"], ["bottom-right", "Bottom right"]];
@@ -49,8 +49,8 @@ export async function render(page) {
   const fontIn = h("input", { class: "input", list: "fonts", value: brand.font || "", placeholder: "Template default", maxlength: 60, oninput: (e) => { brand.font = e.target.value.trim(); } });
 
   // ---- defaults ----
-  const cp = capPreview(() => ({ id: def.caption_style, position: def.position }));
-  timers.push(cp.stop);
+  const cb = capBlock({ options: o.caption_templates, id: def.caption_style, position: def.position, onId: (v) => (def.caption_style = v), onPos: (v) => (def.position = v) });
+  timers.push(cb.stop);
   const aspectEls = ["9:16", "1:1", "16:9"].map((a) => {
     const i = h("input", { type: "checkbox", checked: def.aspects.includes(a), onchange: () => {
       const on = ["9:16", "1:1", "16:9"].filter((x, k) => aspectEls[k].querySelector("input").checked);
@@ -99,13 +99,11 @@ export async function render(page) {
             h("div", { class: "grid cols-2" }, range("logo_opacity", 0.05, 1, 0.05, "Logo opacity", (v) => `${Math.round(v * 100)}%`), range("logo_scale", 0.05, 0.4, 0.01, "Logo size", (v) => `${Math.round(v * 100)}% of width`))),
           stage)),
       panel("Defaults for new projects", "Home starts from these values. You can change them per project.",
-        h("div", { class: "grid", style: { gridTemplateColumns: "minmax(0, 1fr) 168px", alignItems: "start" } },
-          capPicker(o.caption_templates, def.caption_style, (v) => { def.caption_style = v; cp.redraw(); }), cp.el),
+        cb.el,
         h("div", { class: "grid cols-2" },
           h("div", { class: "field" }, h("span", null, "Output sizes"), h("div", { class: "checks" }, aspectEls)),
           h("div", { class: "field" }, h("span", null, "Reframe"), seg([["auto", "Face track"], ["center", "Center"], ["split", "Split"]], def.reframe, (v) => { def.reframe = v; }, "Reframe"))),
         h("div", { class: "grid cols-2" },
-          h("div", { class: "field" }, h("span", null, "Caption position"), seg([["top", "Top"], ["middle", "Middle"], ["bottom", "Bottom"]], def.position, (v) => { def.position = v; cp.redraw(); }, "Caption position")),
           h("div", { class: "stack", style: { gap: "4px" } }, h("div", { class: "row between" }, h("span", { class: "label" }, "Cut pauses longer than"), silVal), sil)),
         switchEl("Remove filler words (um, uh)", def.remove_fillers, (v) => { def.remove_fillers = v; }).el),
       panel("Language model", "Runs locally through Ollama and picks the moments and writes hooks. Only models that fit in 8 GB of video memory are offered.", models),

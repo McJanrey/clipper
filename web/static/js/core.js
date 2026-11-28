@@ -237,9 +237,21 @@ export function capPreview(get) {
     const s = get();
     clear(line).append(capSample(s.id, words, hi % words.length));
     line.className = `line ${s.position || "bottom"}`;
-    line.style.fontSize = `${17 * (s.size || 1)}px`;
+    line.style.fontSize = `${13 * (s.size || 1)}px`;
   };
   redraw();
   if (!matchMedia("(prefers-reduced-motion: reduce)").matches) timer = setInterval(() => { hi++; redraw(); }, 700);
   return { el, redraw, stop: () => clearInterval(timer) };
+}
+
+// Template picker + live preview + position control, shared by Home, Settings and the editor.
+export function capBlock({ options, id, position, size = 1, onId, onPos, extra }) {
+  const state = { id, position, size };
+  const pv = capPreview(() => state);
+  const picker = capPicker(options, id, (v) => { state.id = v; pv.redraw(); onId(v); });
+  const posSeg = seg([["top", "Top"], ["middle", "Middle"], ["bottom", "Bottom"]], position, (v) => { state.position = v; pv.redraw(); onPos(v); }, "Caption position");
+  const el = h("div", { class: "stack" }, picker,
+    h("div", { class: "cap-row" }, pv.el, h("div", { class: "stack" }, h("div", { class: "field" }, h("span", null, "Caption position"), posSeg), extra || null,
+      h("p", { class: "hint" }, "The preview steps through the words the way captions play."))));
+  return { el, stop: pv.stop, setSize(v) { state.size = v; pv.redraw(); } };
 }

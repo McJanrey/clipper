@@ -1,4 +1,4 @@
-import { capPreview, h, api, icon, clear, toast, fmtDur, thumbEl, capPicker, capSample, CAPS, seg, switchEl, aspectIcon, store, LLMS, skeletons, fmtDate } from "./core.js";
+import { capBlock, h, api, icon, clear, toast, fmtDur, thumbEl, capPicker, capSample, CAPS, seg, switchEl, aspectIcon, store, LLMS, skeletons, fmtDate } from "./core.js";
 
 const LENGTHS = [["20,90", "Auto, up to 90 s"], ["10,30", "Under 30 s"], ["30,60", "30 to 60 s"], ["60,90", "60 to 90 s"], ["90,180", "90 s to 3 min"], ["180,600", "Over 3 min"]];
 
@@ -91,9 +91,7 @@ export async function render(page) {
     h("input", { class: "input", placeholder: "For example: funniest moments, arguments, money tips", maxlength: 300, oninput: (e) => (st.prompt = e.target.value) }));
 
   // ---- options ----
-  const cp = capPreview(() => ({ id: opts.caption_style, position: opts.position }));
-  const prev = cp.el;
-  const drawPrev = cp.redraw;
+  const cb = capBlock({ options: optionList, id: opts.caption_style, position: opts.position, onId: (v) => (opts.caption_style = v), onPos: (v) => (opts.position = v) });
 
   const aspectChecks = [];
   ["9:16", "1:1", "16:9"].forEach((a) => aspectChecks.push([a, null]));
@@ -134,11 +132,7 @@ export async function render(page) {
     h("div", { class: "opt-group" }, mode, h("div", { class: "grid cols-2" }, lenField, intField,
       h("div", { class: "field" }, h("span", null, "Reframe"), seg([["auto", "Face track"], ["center", "Center"], ["split", "Split"]], opts.reframe, (v) => (opts.reframe = v), "Reframe")))),
     h("div", { class: "field" }, h("span", null, "Output sizes"), h("div", { class: "checks" }, aspectEls)),
-    h("div", { class: "opt-group" }, h("span", { class: "label" }, "Caption template"),
-      h("div", { class: "grid", style: { gridTemplateColumns: "minmax(0,1fr) 168px", alignItems: "start" } },
-        capPicker(optionList, opts.caption_style, (v) => { opts.caption_style = v; drawPrev(); }), prev),
-      h("div", { class: "row between wrap" }, h("span", { class: "muted" }, "Caption position"),
-        seg([["top", "Top"], ["middle", "Middle"], ["bottom", "Bottom"]], opts.position, (v) => { opts.position = v; drawPrev(); }, "Caption position"))),
+    h("div", { class: "opt-group" }, h("span", { class: "label" }, "Caption template"), cb.el),
     h("div", { class: "opt-group" },
       h("div", { class: "row between" }, h("span", { class: "label" }, "Cut pauses longer than"), silenceVal), silence,
       switchEl("Remove filler words (um, uh)", opts.remove_fillers, (v) => (opts.remove_fillers = v)).el),
@@ -166,5 +160,5 @@ export async function render(page) {
       h("p", { class: "hero-sub" }, "Paste a link or drop a file. Clips are found, scored and captioned on this computer, and nothing is uploaded.")),
     h("div", { class: "home" }, h("div", { class: "stack-lg" }, drop, h("div", { class: "panel" }, promptField), recent), optsPanel));
   input.focus();
-  return { destroy() { cp.stop(); timers.forEach(clearInterval); clearTimeout(infoTimer); window.removeEventListener("pywebviewready", pickReady); } };
+  return { destroy() { cb.stop(); timers.forEach(clearInterval); clearTimeout(infoTimer); window.removeEventListener("pywebviewready", pickReady); } };
 }
