@@ -1,0 +1,214 @@
+"""Cut + reframe (face-tracked / centre / split screen) + multi-aspect + captions + logo.
+
+One ffmpeg pass per aspect. The crop path is a piecewise-linear x(t) expression, so
+there is no per-frame Python loop; face detection runs once per clip on 3 fps samples."""
+import json
+import os
+import re
+import subprocess
+
+from . import cuts as C
+from . import layout as L
+from .brand import logo_file
+from .captions import build_ass
+from .subtitles import to_srt
+
+PRIMARY_ORDER = ("9:16", "1:1", "16:9")
+
+
+def _slug(s: str) -> str:
+    s = re.sub(r"[^a-zA-Z0-9 ]", "", s).strip().lower()
+    return re.sub(r"\s+", "-", s)[:40] or "clip"
+
+
+def probe(video):
+    """(width, height, has_audio) of the source."""
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height",
+         "-of", "json", video], capture_output=True, text=True, check=True).stdout
+    streams = json.loads(out)["streams"]
+    v = next(s for s in streams if s["codec_type"] == "video")
+    return int(v["width"]), int(v["height"]), any(s["codec_type"] == "audio" for s in streams)
+
+
+def file_name(base, aspect, primary):
+    return f"{base}.mp4" if aspect == primary and aspect == "9:16" else (
+        f"{base}.mp4" if aspect == primary else f"{base}_{L.ASPECT_TAG[aspect]}.mp4")
+
+
+def video_chain(aspect, sw, sh, reframe, path_keys, cam, game):
+    """Filter statements ending in label [v0] for one aspect. Pure string building."""
+    ow, oh = L.ASPECTS[aspect]
+    if reframe == "split" and cam and aspect != "16:9":
+        top_h, bot_h = L.split_heights(oh, 0.4)
+        cx, cy, cw, ch = L.cover_crop(*L.box_px(cam, sw, sh), ow, top_h)
+        gb = game or {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
+        gx, gy, gw, gh = L.cover_crop(*L.box_px(gb, sw, sh), ow, bot_h)
+        return [
+            "[0:v]split=2[sa][sb]",
+            f"[sa]crop={cw}:{ch}:{cx}:{cy},scale={ow}:{top_h}:flags=lanczos[st]",
+            f"[sb]crop={gw}:{gh}:{gx}:{gy},scale={ow}:{bot_h}:flags=lanczos[sbt]",
+            "[st][sbt]vstack=inputs=2[v0]",
+        ]
+    cw, ch = L.crop_size(sw, sh, aspect)
+    if cw >= sw and ch >= sh:
+        return [f"[0:v]scale={ow}:{oh}:flags=lanczos[v0]"]
+    if path_keys and cw < sw and reframe in ("auto", "split"):
+        x = f"'{L.lerp_expr(path_keys)}'"
+    else:
+        x = str((sw - cw) // 2)
+    y = str((sh - ch) // 2)
+    return [f"[0:v]crop={cw}:{ch}:{x}:{y},scale={ow}:{oh}:flags=lanczos[v0]"]
+
+
+def cut_chain(keep, dur, has_audio, src="[v1]"):
+    """Trim/concat statements applying `keep` (clip-relative ranges). Returns (stmts, vlabel, alabel)."""
+    full = len(keep) == 1 and keep[0][0] <= 0.001 and keep[0][1] >= dur - 0.001
+    if full:
+        return [], src, ("[0:a]" if has_audio else None)
+    n = len(keep)
+    st = [f"{src}split={n}" + "".join(f"[cv{i}]" for i in range(n))]
+    if has_audio:
+        st.append(f"[0:a]asplit={n}" + "".join(f"[ca{i}]" for i in range(n)))
+    pairs = ""
+    for i, (a, b) in enumerate(keep):
+        st.append(f"[cv{i}]trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS[tv{i}]")
+        if has_audio:
+            st.append(f"[ca{i}]atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS[ta{i}]")
+            pairs += f"[tv{i}][ta{i}]"
+        else:
+            pairs += f"[tv{i}]"
+    st.append(f"{pairs}concat=n={n}:v=1:a={1 if has_audio else 0}[cvo]" + ("[cao]" if has_audio else ""))
+    return st, "[cvo]", ("[cao]" if has_audio else None)
+
+
+def logo_chain(brand, aspect, vin, vout):
+    ow, oh = L.ASPECTS[aspect]
+    lw = int(ow * float(brand.get("logo_scale", 0.14))) // 2 * 2
+    mx, my = int(ow * 0.04), int(oh * (0.05 if aspect == "9:16" else 0.04))
+    pos = brand.get("logo_pos", "top-right")
+    x = f"{mx}" if pos.endswith("left") else f"W-w-{mx}"
+    y = f"{my}" if pos.startswith("top") else f"H-h-{my}"
+    op = float(brand.get("logo_opacity", 0.8))
+    return [f"[1:v]format=rgba,colorchannelmixer=aa={op:.2f},scale={lw}:-1[lg]",
+            f"{vin}[lg]overlay={x}:{y}{vout}"]
+
+
+def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
+               caption_style="karaoke", aspects=("9:16",), reframe="auto",
+               cam_box=None, game_box=None, style=None, brand=None, brand_dir=None,
+               silence_ms=0, remove_fillers=False, cuts=(), suffix="", spec_extra=None):
+    """Render one clip in every requested aspect. Returns
+    {files:{aspect:name}, file, srt, duration, reframe_used, base}."""
+    os.makedirs(out_dir, exist_ok=True)
+    start, end = float(clip["start"]), float(clip["end"])
+    aspects = [a for a in PRIMARY_ORDER if a in (aspects or ["9:16"])] or ["9:16"]
+    reframe = reframe if reframe in L.REFRAMES else "auto"
+    sw, sh, has_audio = probe(os.path.abspath(video))
+
+    inr = [w for w in words if w["end"] > start and w["start"] < end]
+    cut_list = C.build_cuts(inr, start, end, silence_ms, remove_fillers, extra=cuts)
+    keep_abs = C.keep_ranges(start, end, cut_list)
+    if not keep_abs:
+        raise ValueError("nothing left after cuts")
+    keep = [(a - start, b - start) for a, b in keep_abs]
+    out_dur = C.total(keep)
+    rw = C.remap_words(inr, keep_abs)
+    dur = end - start
+
+    # face track once (CPU), reused for every aspect
+    track, cam, reframe_used = None, cam_box and L.clamp_box(cam_box), "center"
+    game = game_box and L.clamp_box(game_box)
+    if reframe in ("auto", "split"):
+        try:
+            from . import reframe as RF
+            times, subj = RF.detect_track(os.path.abspath(video), start, dur)
+            ratio = RF.face_found_ratio(subj)
+            if ratio >= 0.25:
+                track = (times, subj)
+                reframe_used = reframe
+                print(f"[reframe] face found in {ratio:.0%} of samples", flush=True)
+                if reframe == "split" and not cam:
+                    mf = RF.median_face(subj)
+                    if mf:
+                        top_h, _ = L.split_heights(1920, 0.4)
+                        cam = L.cam_box_around(mf, sw, sh, 1080, top_h)
+            else:
+                print("[reframe] no stable face, centre crop", flush=True)
+        except Exception as e:  # noqa: BLE001 - tracking must never kill a render
+            print(f"[reframe] tracking failed ({e}), centre crop", flush=True)
+    if reframe == "split" and not cam:
+        reframe_used = "center"
+
+    base = f"{index:02d}_score{int(clip.get('score', 0))}_{_slug(clip.get('title', 'clip'))}{suffix}"
+    primary = aspects[0]
+    files = {}
+    logo = logo_file(brand_dir, brand) if brand_dir and brand else None
+    if nvenc:
+        venc = ["-c:v", "h264_nvenc", "-cq", "20", "-preset", "p5"]
+    else:
+        venc = ["-c:v", "libx264", "-crf", "19", "-preset", "veryfast"]
+
+    for aspect in aspects:
+        ow, oh = L.ASPECTS[aspect]
+        keys = None
+        if track:
+            from . import reframe as RF
+            cw, _ = L.crop_size(sw, sh, aspect)
+            keys = RF.build_path(track[0], track[1], sw, cw)
+        ass_name = f"subs_{L.ASPECT_TAG[aspect]}.ass"
+        with open(os.path.join(out_dir, ass_name), "w", encoding="utf-8") as f:
+            f.write(build_ass(rw, 0.0, out_dur, title=clip.get("title") if title else None,
+                              preset=caption_style, aspect=aspect, style=style, brand=brand))
+        st = video_chain(aspect, sw, sh, reframe_used, keys, cam, game)
+        st[-1] = st[-1].replace("[v0]", "[v1]")
+        cst, vl, al = cut_chain(keep, dur, has_audio)
+        st += cst
+        st.append(f"{vl}subtitles={ass_name}[vs]")
+        vlabel = "[vs]"
+        if logo:
+            st += logo_chain(brand, aspect, "[vs]", "[vo]")
+            vlabel = "[vo]"
+        name = file_name(base, aspect, primary)
+        cmd = ["ffmpeg", "-y", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", os.path.abspath(video)]
+        if logo:
+            cmd += ["-i", logo]
+        cmd += ["-filter_complex", ";".join(st), "-map", vlabel]
+        if al:
+            cmd += ["-map", al]
+        cmd += venc + ["-c:a", "aac", "-b:a", "160k", "-pix_fmt", "yuv420p", "-r", "30",
+                       "-movflags", "+faststart", "-t", f"{out_dur:.3f}", name]
+        print(f"[render] {name}  ({out_dur:.1f}s, {aspect}, {reframe_used})", flush=True)
+        # cwd=out_dir so the subtitles filter sees the .ass without a Windows colon path
+        r = subprocess.run(cmd, cwd=out_dir, capture_output=True, text=True)
+        os.remove(os.path.join(out_dir, ass_name))
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr[-600:])
+        files[aspect] = name
+        try:  # poster for the gallery, one per file
+            subprocess.run(
+                ["ffmpeg", "-y", "-ss", "1", "-i", os.path.join(out_dir, name), "-frames:v", "1",
+                 "-vf", "scale=-2:720", os.path.splitext(os.path.join(out_dir, name))[0] + ".jpg"],
+                check=True, capture_output=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    with open(os.path.join(out_dir, base + ".srt"), "w", encoding="utf-8") as f:
+        f.write(to_srt(rw))
+    spec = {"start": start, "end": end, "title": clip.get("title", ""), "words": inr,
+            "cuts": [list(c) for c in cuts], "silence_ms": silence_ms,
+            "remove_fillers": bool(remove_fillers), "caption_style": caption_style,
+            "aspects": aspects, "reframe": reframe, "cam_box": cam_box, "game_box": game_box,
+            "style": style or {}, "show_title": bool(title), **(spec_extra or {})}
+    with open(os.path.join(out_dir, base + ".edit.json"), "w", encoding="utf-8") as f:
+        json.dump(spec, f)
+    return {"files": files, "file": files[primary], "srt": base + ".srt", "duration": out_dur,
+            "reframe_used": reframe_used, "base": base}
+
+
+def render_clip(video, words, clip, out_dir, index, nvenc=False, title=True,
+                caption_style="karaoke", **kw):
+    """Back-compat wrapper: renders and returns the primary output path."""
+    res = render_all(video, words, clip, out_dir, index, nvenc=nvenc, title=title,
+                     caption_style=caption_style, **kw)
+    return os.path.join(out_dir, res["file"])
