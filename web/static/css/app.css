@@ -192,7 +192,7 @@ details.adv .adv-body { padding-top: 12px; display: grid; gap: 16px; }
 .cap { display: grid; gap: 6px; padding: 6px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; cursor: pointer; text-align: center; transition: border-color 140ms var(--ease), background-color 140ms; }
 .cap:hover { border-color: var(--line-2); }
 .cap[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
-.cap .sw { display: grid; place-items: center; height: 44px; border-radius: 6px; background: linear-gradient(#25272b, #16171a); overflow: hidden; line-height: 1; font-size: 13px; white-space: nowrap; }
+.cap .sw { display: grid; place-items: center; height: 44px; border-radius: 6px; background: linear-gradient(#25272b, #16171a); overflow: hidden; line-height: 1; font-size: 12px; white-space: nowrap; }
 .cap .sw b { font-weight: 400; }
 .cap .nm { font-size: 12px; line-height: 16px; color: var(--t2); }
 .cap[aria-pressed="true"] .nm { color: var(--t1); }
@@ -316,7 +316,7 @@ td .input { height: 32px; font-size: 13px; }
 .swatch { width: 36px; height: 36px; border-radius: 8px; border: 1px solid var(--line-2); }
 .logo-stage { position: relative; aspect-ratio: 9 / 16; max-width: 180px; margin: 0 auto; border-radius: 12px; border: 1px solid var(--line); background: linear-gradient(160deg, #2a2d33, #121316 70%); overflow: hidden; }
 .logo-stage img { position: absolute; object-fit: contain; }
-.pos4 { display: inline-grid; grid-template-columns: repeat(2, 40px); gap: 4px; }
+.pos4 { display: inline-grid; grid-template-columns: repeat(2, 88px); gap: 4px; }
 .pos4 button { height: 32px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--bg); color: var(--t3); cursor: pointer; font-size: 11px; }
 .pos4 button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 .model-card { display: flex; gap: 12px; padding: 12px 16px; border: 1px solid var(--line-2); border-radius: 12px; cursor: pointer; align-items: flex-start; }
@@ -364,3 +364,4 @@ td .input { height: 32px; font-size: 13px; }
 }
 @media (max-width: 360px) { .nav a { font-size: 10px; } .pgrid, .cgrid { grid-template-columns: minmax(0, 1fr); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; } }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }

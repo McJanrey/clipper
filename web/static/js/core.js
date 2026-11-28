@@ -180,7 +180,7 @@ export function capPicker(options, value, onChange) {
     options.forEach((id) => {
       const c = CAPS[id] || { name: id };
       box.append(h("button", { type: "button", class: "cap", "aria-pressed": String(id === v), onclick: () => { onChange(id); draw(id); } },
-        h("div", { class: "sw" }, capSample(id)), h("span", { class: "nm" }, c.name)));
+        h("div", { class: "sw" }, capSample(id, ["Clip", "this"], 1)), h("span", { class: "nm" }, c.name)));
     });
   };
   draw(value);

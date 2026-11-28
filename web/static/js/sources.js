@@ -28,10 +28,10 @@ export async function render(page) {
         h("button", { class: "btn primary sm", onclick: () => run(p) }, icon("play"), "Run"),
         h("button", { class: "btn sm", onclick: () => showProjects(p) }, icon("folder"), "Clips"),
         h("button", { class: "btn sm", onclick: () => form(p) }, icon("pencil"), "Edit"),
-        h("button", { class: "btn sm danger", onclick: async () => {
+        h("button", { class: "btn sm danger icon-btn", style: { marginLeft: "auto" }, "aria-label": `Delete ${p.name}`, title: "Delete source", onclick: async () => {
           if (!(await confirmDialog({ title: `Delete "${p.name}"?`, body: "The profile is removed. Clips already made and tracker rows are kept.", confirm: "Delete source", danger: true }))) return;
           try { await api(`/api/sources/${p.slug}`, { method: "DELETE" }); toast("Source deleted"); render(clear(page)); } catch (e) { toast(e.message, "error"); }
-        } }, icon("trash"), "Delete"))));
+        } }, icon("trash"))))));
   }
 
   // ---- run queue ----
@@ -129,7 +129,7 @@ export async function render(page) {
     const cell = (r, f, type = "text", w = "") => h("td", null, h("input", { class: "input", type, value: r[f] ?? "", "data-f": f, "aria-label": f.replace("_", " "), style: w ? { width: w } : {} }));
     const body = h("tbody", null, rows.map((r) => {
       const tr = h("tr", null, h("td", { style: { maxWidth: "200px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: r.clip_file }, r.clip_file),
-        h("td", null, (per[r.source] || {}).name || r.source), cell(r, "posted_url", "text", "200px"), cell(r, "posted_date", "date", "140px"), cell(r, "views", "number", "90px"), cell(r, "likes", "number", "80px"), cell(r, "subs_gained", "number", "80px"),
+        h("td", null, (per[r.source] || {}).name || r.source), cell(r, "posted_url", "text", "170px"), cell(r, "posted_date", "date", "136px"), cell(r, "views", "number", "90px"), cell(r, "likes", "number", "80px"), cell(r, "subs_gained", "number", "80px"),
         h("td", null, h("button", { class: "btn sm", onclick: async () => {
           const b = { clip_file: r.clip_file, source: r.source };
           tr.querySelectorAll("input").forEach((i) => (b[i.dataset.f] = i.value));

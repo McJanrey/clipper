@@ -1140,6 +1140,15 @@ def index():
     return FileResponse(str(STATIC / "index.html"))
 
 
+@app.middleware("http")
+async def _revalidate_static(request, call_next):
+    """UI files change on every app update; make the window re-check them instead of serving stale JS."""
+    resp = await call_next(request)
+    if request.url.path.startswith("/static/") or request.url.path == "/":
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 
 
