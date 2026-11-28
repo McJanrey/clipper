@@ -31,6 +31,7 @@ tailwind.config = {
     <nav class="flex flex-col gap-1 text-[10px] text-gray-400 w-full">
       <a class="nav-item flex flex-col items-center gap-1 py-3 hover:text-brand" data-view="home">🏠<span>Home</span></a>
       <a class="nav-item flex flex-col items-center gap-1 py-3 hover:text-brand" data-view="library">📚<span>Library</span></a>
+      <a class="nav-item flex flex-col items-center gap-1 py-3 hover:text-brand" data-view="sources">📺<span>Sources</span></a>
       <a class="nav-item flex flex-col items-center gap-1 py-3 hover:text-brand" data-view="home">⚙️<span>Settings</span></a>
     </nav>
   </aside>
@@ -166,6 +167,94 @@ tailwind.config = {
         <h2 class="text-xl font-bold mb-1">Your clips</h2>
         <p class="text-gray-500 text-sm mb-5">Ranked by viral score · tap to preview · download to post</p>
         <div id="gallery" class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-4"></div>
+      </div>
+    </section>
+
+    <!-- SOURCES (YouTube Shorts) -->
+    <section id="view-sources" class="hidden px-8 py-10 max-w-6xl mx-auto">
+      <div class="flex items-center justify-between mb-1">
+        <h2 class="text-2xl font-bold">Shorts sources</h2>
+        <button id="src-new" class="px-4 py-2 rounded-lg bg-brand text-ink-950 font-semibold text-sm">+ New source</button>
+      </div>
+      <p class="text-gray-500 text-sm mb-6">Profiles for the channels you clip. Run a source to process its links one at a time, packaged for YouTube Shorts. You upload by hand.</p>
+      <div id="src-list" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+
+      <!-- form -->
+      <div id="src-form" class="hidden mt-6 bg-ink-850 border border-ink-800 rounded-2xl p-5 text-sm space-y-4">
+        <h3 id="sf-heading" class="font-bold text-lg">New source</h3>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <label class="flex flex-col gap-1">Name
+            <input id="sf-name" maxlength="80" class="bg-ink-800 rounded px-3 py-2 outline-none" /></label>
+          <label class="flex flex-col gap-1">Channel / stream URL <span class="text-gray-500 text-xs">(http/https)</span>
+            <input id="sf-channel" maxlength="300" class="bg-ink-800 rounded px-3 py-2 outline-none" /></label>
+        </div>
+        <label class="flex flex-col gap-1">Source video links <span class="text-gray-500 text-xs">(one per line, http/https)</span>
+          <textarea id="sf-links" rows="4" class="bg-ink-800 rounded px-3 py-2 outline-none"></textarea></label>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <label class="flex flex-col gap-1">Credit line <span class="text-gray-500 text-xs">({name} {link} {channel})</span>
+            <input id="sf-credit" maxlength="300" class="bg-ink-800 rounded px-3 py-2 outline-none" /></label>
+          <label class="flex flex-col gap-1">Hashtags <span class="text-gray-500 text-xs">(space or comma separated, max 15)</span>
+            <input id="sf-tags" class="bg-ink-800 rounded px-3 py-2 outline-none" /></label>
+        </div>
+        <label class="flex flex-col gap-1">Description template <span class="text-gray-500 text-xs">({title} {hashtags} {credit})</span>
+          <textarea id="sf-desc" rows="3" maxlength="2000" class="bg-ink-800 rounded px-3 py-2 outline-none"></textarea></label>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          <label class="flex flex-col gap-1">Min length (s)
+            <input id="sf-min" type="number" min="3" max="179" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
+          <label class="flex flex-col gap-1">Max length (s) <span class="text-gray-500 text-xs">(cap 179)</span>
+            <input id="sf-max" type="number" min="3" max="179" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
+          <label class="flex flex-col gap-1">Min score
+            <input id="sf-score" type="number" min="0" max="100" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
+          <label class="flex flex-col gap-1">Caption preset
+            <select id="sf-cap" class="bg-ink-800 rounded px-2 py-1.5 outline-none"></select></label>
+        </div>
+        <label class="flex flex-col gap-1">Steering prompt <span class="text-gray-500 text-xs">(optional)</span>
+          <input id="sf-prompt" maxlength="500" class="bg-ink-800 rounded px-3 py-2 outline-none" /></label>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <label class="flex flex-col gap-1">Clipping permission / policy <span class="text-gray-500 text-xs">(who allows it, terms, link to proof)</span>
+            <textarea id="sf-policy" rows="3" maxlength="1000" class="bg-ink-800 rounded px-3 py-2 outline-none"></textarea></label>
+          <label class="flex flex-col gap-1">Notes
+            <textarea id="sf-notes" rows="3" maxlength="2000" class="bg-ink-800 rounded px-3 py-2 outline-none"></textarea></label>
+        </div>
+        <p id="sf-errors" class="text-red-400 text-xs whitespace-pre-line"></p>
+        <div class="flex gap-2">
+          <button id="sf-save" class="px-4 py-2 rounded-lg bg-brand text-ink-950 font-semibold">Save</button>
+          <button id="sf-cancel" class="px-4 py-2 rounded-lg bg-ink-800">Cancel</button>
+        </div>
+      </div>
+
+      <!-- batch progress -->
+      <div id="src-batch" class="hidden mt-6 bg-ink-850 border border-ink-800 rounded-2xl p-5">
+        <h3 id="sb-title" class="font-bold mb-3"></h3>
+        <div id="sb-items" class="space-y-2 text-sm"></div>
+      </div>
+
+      <!-- clips of a source -->
+      <div id="src-clips" class="hidden mt-8">
+        <h3 id="sc-title" class="text-xl font-bold mb-1"></h3>
+        <p class="text-gray-500 text-sm mb-4">Copy the title/description, upload by hand, then log the Short in the tracker below.</p>
+        <div id="sc-gallery" class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-4"></div>
+      </div>
+
+      <!-- growth tracker -->
+      <div class="mt-12">
+        <div class="flex items-center justify-between mb-1">
+          <h2 class="text-2xl font-bold">Growth tracker</h2>
+          <label class="text-sm text-gray-400 flex items-center gap-2">Sort
+            <select id="tr-sort" class="bg-ink-800 rounded px-2 py-1 outline-none">
+              <option value="clip">By clip</option><option value="views">Best performers</option></select></label>
+        </div>
+        <p class="text-gray-500 text-sm mb-4">Log each Short you post. Stored in clips/sources/tracker.csv.</p>
+        <div id="tr-totals" class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-5"></div>
+        <div class="overflow-x-auto bg-ink-850 border border-ink-800 rounded-2xl">
+          <table class="w-full text-xs">
+            <thead class="text-gray-400 text-left"><tr>
+              <th class="p-2">Clip</th><th class="p-2">Source</th><th class="p-2">Posted URL</th>
+              <th class="p-2">Date</th><th class="p-2">Views</th><th class="p-2">Likes</th><th class="p-2">Subs +</th><th class="p-2"></th>
+            </tr></thead>
+            <tbody id="tr-body"></tbody>
+          </table>
+        </div>
       </div>
     </section>
 

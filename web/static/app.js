@@ -81,7 +81,9 @@ document.querySelectorAll(".nav-item").forEach((n) => n.onclick = () => {
   const v = n.dataset.view;
   $("#view-home").classList.toggle("hidden", v !== "home");
   $("#view-library").classList.toggle("hidden", v !== "library");
+  $("#view-sources").classList.toggle("hidden", v !== "sources");
   if (v === "library") loadLibrary();
+  if (v === "sources") loadSources();
 });
 
 // preview metadata
@@ -215,9 +217,17 @@ function makeCard(g, id, c) {
         <a href="${video}" download class="flex-1 text-center text-xs bg-ink-800 hover:bg-brand hover:text-ink-950 rounded-md py-1.5">Download</a>
         <button class="ed-btn text-xs bg-ink-800 hover:bg-ink-700 rounded-md py-1.5 px-2">✏️ Edit</button>
       </div>
+      ${c.yt_title ? `<div class="mt-1.5 flex gap-1.5">
+        <button class="cp-title flex-1 text-xs bg-ink-800 hover:bg-ink-700 rounded-md py-1.5">Copy title</button>
+        <button class="cp-desc flex-1 text-xs bg-ink-800 hover:bg-ink-700 rounded-md py-1.5">Copy description</button>
+      </div>` : ""}
     </div>`;
   el.querySelector(".relative").onclick = () => openModal(video, c.title || "Clip");
   el.querySelector(".ed-btn").onclick = () => openEditor(id, c, g);
+  if (c.yt_title) {
+    el.querySelector(".cp-title").onclick = () => copyText(c.yt_title, "Title");
+    el.querySelector(".cp-desc").onclick = () => copyText(c.yt_description, "Description");
+  }
   return el;
 }
 
@@ -424,4 +434,188 @@ function openModal(video, title) {
   $("#m-dl").href = video;
   $("#modal").classList.remove("hidden");
   $("#player").play().catch(() => {});
+}
+
+// ---- YouTube Shorts: sources / batch queue / tracker ----
+const jsonHdr = { "Content-Type": "application/json" };
+function copyText(text, what) {
+  const done = () => toast(`${what} copied`);
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
+  } else fallbackCopy(text, done);
+}
+function fallbackCopy(text, done) {
+  const ta = document.createElement("textarea");
+  ta.value = text; document.body.appendChild(ta); ta.select();
+  try { document.execCommand("copy"); done(); } catch { toast("Copy failed"); }
+  ta.remove();
+}
+
+CAPTIONS.forEach((c) => $("#sf-cap").appendChild(new Option(c.name, c.id)));
+let srcEditing = null;  // profile being edited (null = new)
+let srcPoll = null;
+
+function fillForm(p) {
+  p = p || { name: "", channel_url: "", links: [], credit_template: "Clip from {name}, full video: {link}", hashtags: [],
+    description_template: "{title}\n\n{credit}\n\n{hashtags}", min_s: 15, max_s: 59, min_score: 72, caption_style: "karaoke",
+    prompt: "", notes: "", policy: "" };
+  srcEditing = p.slug ? p : null;
+  $("#sf-heading").textContent = p.slug ? `Edit ${p.name}` : "New source";
+  $("#sf-name").value = p.name; $("#sf-channel").value = p.channel_url;
+  $("#sf-links").value = p.links.join("\n"); $("#sf-credit").value = p.credit_template;
+  $("#sf-tags").value = p.hashtags.map((t) => "#" + t).join(" ");
+  $("#sf-desc").value = p.description_template;
+  $("#sf-min").value = p.min_s; $("#sf-max").value = p.max_s; $("#sf-score").value = p.min_score;
+  $("#sf-cap").value = p.caption_style; $("#sf-prompt").value = p.prompt;
+  $("#sf-policy").value = p.policy; $("#sf-notes").value = p.notes;
+  $("#sf-errors").textContent = "";
+  $("#src-form").classList.remove("hidden");
+  $("#src-form").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+$("#src-new").onclick = () => fillForm(null);
+$("#sf-cancel").onclick = () => $("#src-form").classList.add("hidden");
+$("#sf-save").onclick = async () => {
+  const body = {
+    name: $("#sf-name").value, channel_url: $("#sf-channel").value.trim(),
+    links: $("#sf-links").value.split("\n"), credit_template: $("#sf-credit").value,
+    hashtags: $("#sf-tags").value, description_template: $("#sf-desc").value,
+    min_s: $("#sf-min").value, max_s: $("#sf-max").value, min_score: $("#sf-score").value,
+    caption_style: $("#sf-cap").value, prompt: $("#sf-prompt").value,
+    policy: $("#sf-policy").value, notes: $("#sf-notes").value,
+    time_spent_min: srcEditing ? srcEditing.time_spent_min : 0,
+  };
+  const url = srcEditing ? `/api/sources/${srcEditing.slug}` : "/api/sources";
+  const r = await fetch(url, { method: srcEditing ? "PUT" : "POST", headers: jsonHdr, body: JSON.stringify(body) });
+  const d = await r.json();
+  if (!r.ok) { $("#sf-errors").textContent = (d.errors || ["Could not save"]).join("\n"); return; }
+  $("#src-form").classList.add("hidden");
+  toast("Source saved");
+  loadSources();
+};
+
+async function loadSources() {
+  const g = $("#src-list");
+  let items = [];
+  try { items = await (await fetch("/api/sources")).json(); } catch {}
+  if (!items.length) { g.innerHTML = `<p class="text-gray-500">No sources yet. Click "New source".</p>`; }
+  else {
+    g.innerHTML = "";
+    items.forEach((p) => {
+      const el = document.createElement("div");
+      el.className = "bg-ink-850 border border-ink-800 rounded-xl p-4";
+      el.innerHTML = `
+        <p class="font-semibold">${esc(p.name)}</p>
+        <p class="text-gray-500 text-xs mt-1">${p.links.length} link${p.links.length === 1 ? "" : "s"} · ${p.min_s}-${p.max_s}s · score ${p.min_score}+</p>
+        <p class="text-gray-500 text-xs mt-1 line-clamp-2">${p.policy ? esc(p.policy) : "No permission/policy noted"}</p>
+        <div class="mt-3 flex gap-1.5 flex-wrap text-xs">
+          <button class="run px-3 py-1.5 rounded-md bg-brand text-ink-950 font-semibold">▶ Run source</button>
+          <button class="clips px-3 py-1.5 rounded-md bg-ink-800 hover:bg-ink-700">Clips</button>
+          <button class="edit px-3 py-1.5 rounded-md bg-ink-800 hover:bg-ink-700">Edit</button>
+          <button class="del px-3 py-1.5 rounded-md bg-ink-800 hover:bg-red-600">Delete</button>
+        </div>`;
+      el.querySelector(".run").onclick = () => runSource(p);
+      el.querySelector(".clips").onclick = () => showSourceClips(p);
+      el.querySelector(".edit").onclick = () => fillForm(p);
+      el.querySelector(".del").onclick = async () => {
+        if (!confirm(`Delete source "${p.name}"? Clips and tracker rows are kept.`)) return;
+        await fetch(`/api/sources/${p.slug}`, { method: "DELETE" });
+        loadSources(); loadTracker();
+      };
+      g.appendChild(el);
+    });
+  }
+  loadTracker();
+}
+
+async function runSource(p) {
+  const r = await fetch(`/api/sources/${p.slug}/run`, { method: "POST" });
+  const d = await r.json();
+  if (!r.ok) { toast((d.errors || ["Could not start"])[0]); return; }
+  $("#sb-title").textContent = `Running ${p.name}`;
+  $("#src-batch").classList.remove("hidden");
+  clearInterval(srcPoll);
+  const tick = async () => {
+    let b;
+    try { b = await (await fetch(`/api/batches/${d.id}`)).json(); } catch { return; }
+    const icon = { queued: "⏳", running: "⚙️", done: "✅", failed: "❌" };
+    $("#sb-items").innerHTML = b.items.map((it, i) => `
+      <div class="bg-ink-800 rounded-lg p-3">
+        <div class="flex items-center gap-2"><span>${icon[it.status] || ""}</span>
+          <span class="truncate flex-1">${i + 1}. ${esc(it.url)}</span>
+          <span class="text-gray-400 text-xs">${esc(it.status)}${it.status === "done" ? ` · ${it.clips} clips` : ""}</span></div>
+        <div class="h-1.5 bg-ink-700 rounded-full mt-2 overflow-hidden"><div class="h-full ${it.status === "failed" ? "bg-red-500" : "bg-brand"}" style="width:${+it.pct || 0}%"></div></div>
+        <p class="text-xs text-gray-500 mt-1">${esc(it.error || it.stage || "")}</p>
+      </div>`).join("");
+    if (b.status === "done") {
+      clearInterval(srcPoll);
+      const failed = b.items.filter((x) => x.status === "failed").length;
+      $("#sb-title").textContent = `Finished ${p.name}: ${b.items.length - failed} done, ${failed} failed`;
+      loadTracker();
+    }
+  };
+  srcPoll = setInterval(tick, 1500); tick();
+}
+
+async function showSourceClips(p) {
+  $("#sc-title").textContent = `${p.name}: clips`;
+  const g = $("#sc-gallery"); g.innerHTML = "";
+  let jobs = [];
+  try { jobs = await (await fetch(`/api/sources/${p.slug}/jobs`)).json(); } catch {}
+  for (const m of jobs) {
+    if (!m.clip_count) continue;
+    const job = await (await fetch(`/api/jobs/${m.id}`)).json();
+    (job.clips || []).forEach((c) => g.appendChild(makeCard(g, m.id, c)));
+  }
+  if (!g.children.length) g.innerHTML = `<p class="text-gray-500">No clips yet. Run the source first.</p>`;
+  $("#src-clips").classList.remove("hidden");
+  $("#src-clips").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// ---- tracker ----
+let trData = { rows: [], stats: { per_source: {}, best: [] } };
+$("#tr-sort").onchange = renderTracker;
+async function loadTracker() {
+  try { trData = await (await fetch("/api/tracker")).json(); } catch { return; }
+  renderTracker();
+}
+function renderTracker() {
+  const per = trData.stats.per_source;
+  $("#tr-totals").innerHTML = Object.entries(per).map(([slug, s]) => `
+    <div class="bg-ink-850 border border-ink-800 rounded-xl p-4 text-sm">
+      <p class="font-semibold">${esc(s.name)}</p>
+      <p class="text-gray-400 text-xs mt-1">${s.clips} clips · ${s.posted} posted · ${s.views} views · ${s.likes} likes · +${s.subs} subs</p>
+      <p class="text-xs mt-1"><span class="text-brand font-semibold">${s.avg_views}</span> avg views / Short ·
+        <span class="text-brand font-semibold">${s.views_per_hour ?? "n/a"}</span> views / hour</p>
+      <label class="text-xs text-gray-400 mt-2 flex items-center gap-2">Time spent (min)
+        <input type="number" min="0" value="${+s.time_spent_min || 0}" data-slug="${esc(slug)}" class="tm w-24 bg-ink-800 rounded px-2 py-1 outline-none" /></label>
+    </div>`).join("") || `<p class="text-gray-500 text-sm">No tracked clips yet.</p>`;
+  document.querySelectorAll(".tm").forEach((i) => i.onchange = async () => {
+    const r = await fetch(`/api/sources/${i.dataset.slug}/time`, { method: "PUT", headers: jsonHdr, body: JSON.stringify({ minutes: i.value }) });
+    if (!r.ok) toast("Invalid time"); else { toast("Saved"); loadTracker(); }
+  });
+  const rows = trData.rows.slice();
+  if ($("#tr-sort").value === "views") rows.sort((a, b) => (+b.views || 0) - (+a.views || 0));
+  $("#tr-body").innerHTML = "";
+  rows.forEach((r) => {
+    const tr = document.createElement("tr");
+    tr.className = "border-t border-ink-800";
+    const inp = (f, w, type = "text") => `<input data-f="${f}" type="${type}" value="${esc(r[f])}" class="bg-ink-800 rounded px-2 py-1 outline-none ${w}" />`;
+    tr.innerHTML = `
+      <td class="p-2 max-w-[10rem] truncate" title="${esc(r.clip_file)}">${esc(r.clip_file)}</td>
+      <td class="p-2">${esc((per[r.source] || {}).name || r.source)}</td>
+      <td class="p-2">${inp("posted_url", "w-44")}</td><td class="p-2">${inp("posted_date", "w-28", "date")}</td>
+      <td class="p-2">${inp("views", "w-20", "number")}</td><td class="p-2">${inp("likes", "w-16", "number")}</td>
+      <td class="p-2">${inp("subs_gained", "w-16", "number")}</td>
+      <td class="p-2"><button class="save px-2 py-1 rounded bg-ink-800 hover:bg-brand hover:text-ink-950">Save</button></td>`;
+    tr.querySelector(".save").onclick = async () => {
+      const body = { clip_file: r.clip_file, source: r.source };
+      tr.querySelectorAll("input").forEach((i) => body[i.dataset.f] = i.value);
+      const res = await fetch("/api/tracker/row", { method: "PUT", headers: jsonHdr, body: JSON.stringify(body) });
+      const d = await res.json();
+      if (!res.ok) { toast((d.errors || ["Could not save"])[0]); return; }
+      toast("Saved"); loadTracker();
+    };
+    $("#tr-body").appendChild(tr);
+  });
 }
