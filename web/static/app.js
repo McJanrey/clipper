@@ -273,8 +273,6 @@ $("#ed-render").onclick = async () => {
   }
 };
 
-function openModal(video, title) {
-
 // ---- Library ----
 async function loadLibrary() {
   $("#lib-clips").classList.add("hidden");
