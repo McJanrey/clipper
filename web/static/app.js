@@ -21,6 +21,12 @@ const CAPTIONS = [
   { id: "pod", name: "Pod P", hi: "#00ffff" },
   { id: "bounce", name: "Bounce", hi: "#f0a000" },
   { id: "fire", name: "Fire", hi: "#ff4500" },
+  { id: "pop", name: "Pop-in", hi: "#fff000" },
+  { id: "box", name: "Box", hi: "#ffe000" },
+  { id: "twoline", name: "Two-line", hi: "#fff000" },
+  { id: "emoji", name: "Emoji bold", hi: "#ffd700" },
+  { id: "minimal", name: "Minimal", hi: "#ffffff" },
+  { id: "hype", name: "Gaming hype", hi: "#ff00ff" },
 ];
 let captionStyle = "karaoke";
 let lastInfo = {};
@@ -132,6 +138,10 @@ async function startClip() {
     min_s, max_s, section,
     prompt: $("#o-prompt").value.trim() || null,
     caption_style: captionStyle,
+    aspects: $("#o-aspects").value.split(","),
+    reframe: $("#o-reframe").value,
+    silence_ms: +$("#o-silence").value || 0,
+    remove_fillers: $("#o-fillers").checked,
     vid_title: lastInfo.title || null,
     vid_thumb: lastInfo.thumbnail || null,
     uploader: lastInfo.uploader || null,
@@ -204,7 +214,9 @@ function makeCard(g, id, c) {
   const score = c.score ?? 0;
   const hue = score >= 85 ? "bg-brand text-ink-950" : score >= 70 ? "bg-yellow-400 text-ink-950" : "bg-ink-700 text-gray-200";
   const badge = score > 0 ? `<span class="absolute top-2 left-2 ${hue} text-xs font-bold px-2 py-0.5 rounded-full">★ ${score}</span>` : "";
+  const tip = c.hook == null ? "" : `Hook ${c.hook} · Flow ${c.flow} · Value ${c.value} · Trend ${c.trend}${c.score_reason ? " — " + c.score_reason : ""}`;
   const el = document.createElement("div");
+  el.title = tip;
   el.className = "card-hover bg-ink-850 border border-ink-800 rounded-xl overflow-hidden";
   el.innerHTML = `
     <div class="relative aspect-[9/16] bg-black cursor-pointer">

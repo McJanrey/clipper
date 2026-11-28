@@ -91,6 +91,19 @@ tailwind.config = {
               <label class="flex flex-col gap-1">LLM model
                 <input id="o-llm" type="text" value="llama3.1:8b" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
             </div>
+            <div id="opus-opts" class="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <label class="flex flex-col gap-1">Aspects
+                <select id="o-aspects" class="bg-ink-800 rounded px-2 py-1.5 outline-none">
+                  <option value="9:16">9:16</option><option value="9:16,1:1">9:16 + 1:1</option>
+                  <option value="9:16,1:1,16:9">All three</option></select></label>
+              <label class="flex flex-col gap-1">Reframe
+                <select id="o-reframe" class="bg-ink-800 rounded px-2 py-1.5 outline-none">
+                  <option value="auto">Auto (face track)</option><option value="center">Center</option>
+                  <option value="split">Split (cam + game)</option></select></label>
+              <label class="flex flex-col gap-1">Cut pauses over (ms)
+                <input id="o-silence" type="number" min="0" max="5000" value="0" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
+              <label class="flex items-center gap-2 mt-5"><input id="o-fillers" type="checkbox" /> Remove um/uh</label>
+            </div>
             <div id="viral-adv" class="grid grid-cols-2 sm:grid-cols-4 gap-4">
               <label class="flex flex-col gap-1">Min viral score
                 <input id="o-minscore" type="number" min="0" max="100" value="72" class="bg-ink-800 rounded px-2 py-1.5 outline-none" /></label>
