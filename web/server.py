@@ -580,6 +580,7 @@ def _run_batch(batch_id: str, prof: dict):
             min_s=prof["min_s"], max_s=prof["max_s"], hard_cap=prof["max_s"],
             caption_style=prof["caption_style"], prompt=prof["prompt"] or None,
             vid_title=item["url"], source_slug=prof["slug"],
+            llm_model=os.environ.get("CLIPPER_LLM_MODEL", "llama3.1:8b"),
         )
         try:
             _run_job(jid, req)  # blocks; takes RUN_LOCK, so one GPU job at a time

@@ -94,3 +94,14 @@ Examples:
 - `yt-dlp` URL ingest (paste a YouTube link instead of a file)
 - Active-speaker tracking for dynamic reframe
 - Hook/title overlay at clip start
+
+## YouTube Shorts sources (Sources tab)
+Per-channel profiles in `clips/sources/<slug>.json` (links, credit line, hashtags,
+description template, 15-59 s length, min score, caption preset, prompt, permission
+policy). **Run source** clips each link one at a time (failed links are skipped and
+reported) and packages every clip for Shorts: 1080x1920, length hard-capped (max 179 s),
+title <= 100 chars with ` #Shorts`, `<clip>.youtube.txt`, and `clips/sources/<slug>/upload_sheet.csv`.
+Gallery cards have Copy title / Copy description. You upload by hand; log each post in the
+Growth tracker (`clips/sources/tracker.csv`: views, likes, subs, avg views per Short, views/hour).
+Set `CLIPPER_LLM_MODEL` to change the picker model for batch runs (default `llama3.1:8b`).
+Tests: `python -m unittest discover -s tests`.
