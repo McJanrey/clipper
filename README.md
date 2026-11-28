@@ -113,3 +113,14 @@ Tests: `python -m unittest discover -s tests`.
 - **Captions**: 11 templates, `--style` JSON overrides (position/size/colours/words/uppercase), brand kit in `clips/settings.json` (`/api/settings`).
 - **Cuts**: `--silence-ms 600`, `--remove-fillers`; per-clip editor `POST /api/clips/{job}/{file}/edit` re-renders as a new version.
 - **Projects**: `/api/projects` (list/rename/delete with `?confirm=true`), `/api/projects/{id}/export.zip`.
+
+## Twitch live auto-clipping (twitch-live)
+Live tab: add public Twitch channels (read-only; no login, chat or follows). While a channel is live the
+app records the HLS stream (streamlink -> ffmpeg `-c copy`) into rolling chunks (default 10 min, 30 s overlap),
+reads chat anonymously (`justinfan`), and runs each finished chunk through the normal pipeline one at a time
+(fair across channels). Chat bursts (message rate plus LUL/KEKW/W/"clip it") a few seconds after a moment boost
+and add clip candidates. Clips land in one project per stream, `<channel> live <date>`; nothing is uploaded.
+Raw chunks are deleted after successful processing (`keep_raw` to keep); recording pauses under 15 GB free.
+State lives in `clips/twitch/` (`watchlist.json`, `sessions/<id>/session.json`, `chat.jsonl`).
+API: `/api/live`, `/api/live/channels[/{login}[/stop]]`, `/api/live/settings`, `/api/live/sessions[/{id}[/stop]]`.
+Set `CLIPPER_LIVE=0` to disable the watcher. Clipping other streamers without permission can cause copyright strikes.
