@@ -145,8 +145,8 @@ export async function render(page) {
         h("div", { class: "row wrap", style: { gap: "24px" } }, switchEl("GPU encode", st.nvenc, (v) => (st.nvenc = v)).el, switchEl("Hook title on clips", st.hook, (v) => (st.hook = v)).el))));
 
   // ---- recent ----
-  const recentHost = h("div", { class: "pgrid", style: { gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))" } }, skeletons(3, "skel", { height: "150px" }));
-  const recent = h("section", null, h("div", { class: "section-title" }, h("span", null, "Recent projects"), h("a", { class: "btn ghost sm", href: "#/projects" }, "View all", icon("right"))), recentHost);
+  const recentHost = h("div", { class: "pgrid strip" }, skeletons(3, "skel", { height: "150px" }));
+  const recent = h("section", { class: "recent" }, h("div", { class: "section-title" }, h("span", null, "Recent projects"), h("a", { class: "btn ghost sm", href: "#/projects" }, "View all", icon("right"))), recentHost);
   api("/api/projects").then((items) => {
     clear(recentHost);
     if (!items.length) { recentHost.replaceWith(h("p", { class: "muted" }, "Nothing yet. Your finished projects show up here.")); return; }

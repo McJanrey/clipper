@@ -5,7 +5,7 @@ const BLANK = { name: "", channel_url: "", links: [], credit_template: "Clip fro
 
 export async function render(page) {
   let poll = null, destroyed = false;
-  const list = h("div", { class: "pgrid", style: { gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))" } }, skeletons(3, "skel", { height: "160px", borderRadius: "12px" }));
+  const list = h("div", { class: "pgrid w300" }, skeletons(3, "skel", { height: "160px", borderRadius: "12px" }));
   const queue = h("div"), projects = h("div"), tracker = h("div");
   let capIds = ["karaoke"];
   try { capIds = (await api("/api/options")).caption_templates; } catch { /* the form falls back to karaoke */ }

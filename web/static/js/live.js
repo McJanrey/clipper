@@ -2,8 +2,8 @@ import { h, api, icon, clear, toast, confirmDialog, skeletons, emptyState, error
 
 export async function render(page) {
   let timer = null, destroyed = false, seenEvent = 0, seeded = false;
-  const warn = h("div"), chans = h("div", { class: "pgrid", style: { gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))" } }, skeletons(2, "skel", { height: "220px", borderRadius: "12px" }));
-  const events = h("div", { class: "events", role: "log", "aria-label": "Recent activity" }), sessions = h("div", { class: "pgrid", style: { gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))" } });
+  const warn = h("div"), chans = h("div", { class: "pgrid w340" }, skeletons(2, "skel", { height: "220px", borderRadius: "12px" }));
+  const events = h("div", { class: "events", role: "log", "aria-label": "Recent activity" }), sessions = h("div", { class: "pgrid w280" });
   const err = h("p", { class: "hint", style: { color: "#ff8a8e" }, role: "alert" });
 
   // add form

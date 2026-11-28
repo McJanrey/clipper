@@ -230,7 +230,7 @@ export async function render(page, pid, fname) {
     menu(dlBtn, items);
   } }, icon("download"), "Download");
 
-  const sect = (title, sub, ...kids) => h("section", { class: "panel stack" }, h("div", null, h("h2", null, title), sub ? h("p", { class: "sub" }, sub) : null), ...kids);
+  const sect = (title, sub, ...kids) => h("section", { class: `panel stack${title === "Captions" ? " span2" : ""}` }, h("div", null, h("h2", null, title), sub ? h("p", { class: "sub" }, sub) : null), ...kids);
   const left = h("div", { class: "player-wrap" }, playerBox,
     h("div", { class: "timecode" }, tcLeft, tcRight), aspectSeg ? h("div", { class: "row", style: { justifyContent: "center" } }, aspectSeg) : null,
     h("div", { class: "card", style: { padding: "12px", display: "grid", gap: "8px" } }, h("div", { class: "row between" }, h("span", { class: "muted" }, "Score"), h("span", { class: `num ${entry.score >= 85 ? "" : ""}`, style: { color: entry.score >= 85 ? "var(--accent)" : "" } }, String(entry.score || 0))),
