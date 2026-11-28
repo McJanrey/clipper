@@ -1,0 +1,168 @@
+"""Projects = one run each, stored as <jobs_dir>/<id>/ (meta.json, clips.json, mp4s...).
+
+Safety: every path is resolved under jobs_dir; deletes only ever remove a project's own
+folder (never the source video, which lives outside the app folders) and only with an
+explicit confirm=True."""
+import json
+import os
+import re
+import shutil
+import zipfile
+
+ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+SIDE_EXT = (".mp4", ".jpg", ".srt", ".youtube.txt", ".edit.json")
+
+
+def valid_id(pid):
+    return isinstance(pid, str) and bool(ID_RE.match(pid))
+
+
+def project_dir(base, pid):
+    """Resolved project dir if pid is a real project directly under base, else None."""
+    if not valid_id(pid):
+        return None
+    root = os.path.realpath(base)
+    p = os.path.join(root, pid)
+    if os.path.islink(p):
+        return None
+    rp = os.path.realpath(p)
+    if os.path.dirname(rp) != root or not os.path.isfile(os.path.join(rp, "meta.json")):
+        return None
+    return rp
+
+
+def _read(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def load_clips(pdir):
+    c = _read(os.path.join(pdir, "clips.json"), [])
+    return c if isinstance(c, list) else []
+
+
+def save_clips(pdir, clips):
+    with open(os.path.join(pdir, "clips.json"), "w", encoding="utf-8") as f:
+        json.dump(clips, f, indent=2)
+
+
+def summary(base, pid):
+    pdir = project_dir(base, pid)
+    if not pdir:
+        return None
+    m = _read(os.path.join(pdir, "meta.json"), {})
+    clips = load_clips(pdir)
+    thumb = m.get("thumbnail") or ""
+    if not thumb and clips:
+        f = clips[0].get("file", "")
+        thumb = f"/clips/{pid}/{os.path.splitext(f)[0]}.jpg" if f else ""
+    return {"id": pid, "title": m.get("title") or pid, "source": m.get("source", ""),
+            "thumbnail": thumb, "duration": m.get("duration", 0), "created": m.get("created", 0),
+            "status": m.get("status", "unknown"), "clip_count": len(clips) or m.get("clip_count", 0),
+            "mode": m.get("mode", ""), "source_slug": m.get("source_slug", "")}
+
+
+def list_projects(base):
+    out = []
+    if not os.path.isdir(base):
+        return out
+    for pid in os.listdir(base):
+        s = summary(base, pid)
+        if s:
+            out.append(s)
+    out.sort(key=lambda m: m.get("created", 0), reverse=True)
+    return out
+
+
+def rename(base, pid, title):
+    """Returns (summary, error)."""
+    pdir = project_dir(base, pid)
+    if not pdir:
+        return None, "project not found"
+    t = " ".join(str(title or "").split())[:120]
+    if not t:
+        return None, "title required"
+    mp = os.path.join(pdir, "meta.json")
+    m = _read(mp, {})
+    m["title"] = t
+    with open(mp, "w", encoding="utf-8") as f:
+        json.dump(m, f)
+    return summary(base, pid), None
+
+
+def delete_project(base, pid, confirm, running=False):
+    """Returns (ok, error, http_status). Needs confirm is True; refuses running jobs."""
+    pdir = project_dir(base, pid)
+    if not pdir:
+        return False, "project not found", 404
+    if confirm is not True:
+        return False, "confirm=true required to delete a project and its files", 400
+    if running:
+        return False, "project is still running", 409
+    shutil.rmtree(pdir)
+    return True, None, 200
+
+
+def _inside(pdir, name):
+    n = os.path.basename(str(name or ""))
+    if not n or n in (".", "..") or n != name:
+        return None
+    p = os.path.join(pdir, n)
+    return p if os.path.dirname(os.path.realpath(p)) == pdir else None
+
+
+def clip_files(pdir, entry):
+    """All on-disk files belonging to one clip entry (all aspects, posters, srt, txt, spec)."""
+    names = set()
+    for f in list((entry.get("files") or {}).values()) + [entry.get("file")]:
+        if f:
+            stem = os.path.splitext(f)[0]
+            names |= {f, stem + ".jpg"}
+    base = entry.get("base") or (os.path.splitext(entry["file"])[0] if entry.get("file") else "")
+    if base:
+        names |= {base + ".srt", base + ".youtube.txt", base + ".edit.json"}
+    return [p for p in (_inside(pdir, n) for n in sorted(names)) if p and os.path.isfile(p)]
+
+
+def find_clip(clips, fname):
+    for i, c in enumerate(clips):
+        if fname == c.get("file") or fname in (c.get("files") or {}).values():
+            return i
+    return -1
+
+
+def delete_clip(pdir, fname):
+    """Remove one clip (all its files) from a project. Returns (entry, error)."""
+    clips = load_clips(pdir)
+    i = find_clip(clips, fname)
+    if i < 0:
+        return None, "clip not found"
+    entry = clips.pop(i)
+    for p in clip_files(pdir, entry):
+        os.remove(p)
+    save_clips(pdir, clips)
+    return entry, None
+
+
+def default_youtube_txt(entry):
+    return f"TITLE\n{(entry.get('title') or 'Clip')[:100]}\n\nDESCRIPTION\n{entry.get('reason', '')}\n"
+
+
+def build_zip(pdir, dest):
+    """Write every clip's mp4s + .srt + .youtube.txt to a zip at `dest`. Returns file count."""
+    n = 0
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED) as z:
+        for e in load_clips(pdir):
+            for p in clip_files(pdir, e):
+                if p.endswith(".edit.json") or p.endswith(".jpg"):
+                    continue
+                z.write(p, os.path.basename(p))
+                n += 1
+            base = e.get("base") or os.path.splitext(e.get("file", "clip"))[0]
+            if not os.path.isfile(os.path.join(pdir, base + ".youtube.txt")):
+                z.writestr(base + ".youtube.txt", default_youtube_txt(e))
+                n += 1
+    return n
