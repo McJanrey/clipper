@@ -180,7 +180,10 @@ def _render_opts(req) -> dict:
                        req.silence_ms, req.remove_fillers, BRAND.load(str(SETTINGS_DIR))["defaults"])
 
 def _update_stage(line: str, job: dict):
-    print(line, flush=True)
+    try:
+        print(line, flush=True)
+    except (UnicodeEncodeError, OSError):  # console codepage / no console (pythonw) must not kill the job
+        pass
     if "no clips found" in line:
         job["no_clips"] = True  # a quiet chunk, not a crash
     st, pct = None, job["pct"]

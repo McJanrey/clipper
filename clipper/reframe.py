@@ -49,7 +49,7 @@ def sample_frames(video, start, dur, fps=SAMPLE_FPS, width=SAMPLE_W):
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
          "stream=width,height", "-of", "csv=p=0:s=x", video],
-        capture_output=True, text=True, check=True).stdout.strip()
+        capture_output=True, text=True, check=True).stdout.split()[0]  # mpegts prints the stream twice
     sw, sh = (int(x) for x in probe.split("x")[:2])
     w = min(width, sw)
     h = int(round(sh * w / sw)) // 2 * 2
