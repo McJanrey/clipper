@@ -33,6 +33,7 @@ class FakeDrive:
         self.error = None           # (status, reason, message) for every request
         self.init_body = None
         self.n = 0
+        self.folders = {FOLDER}
 
     def add(self, name, props, created, fid=None):
         self.n += 1
@@ -63,6 +64,14 @@ class FakeDrive:
                 return httpx.Response(308, headers={"Range": f"bytes=0-{b}"})
             fid = self.add(self.init_body["name"], self.init_body["appProperties"], iso(datetime.now(UTC)))
             return httpx.Response(200, json={"id": fid})
+        if m == "GET" and u.startswith(D.API + "/files/"):  # folder access check
+            fid = u.split("/files/")[1].split("?")[0]
+            return httpx.Response(200, json={"id": fid}) if fid in self.folders else httpx.Response(404, json={"error": {"message": "nf"}})
+        if m == "POST" and u.startswith(D.API + "/files"):  # create folder
+            self.n += 1
+            self.folders.add(f"dir{self.n}")
+            self.created_folder = json.loads(req.content)
+            return httpx.Response(200, json={"id": f"dir{self.n}"})
         if m == "GET" and u.startswith(D.API + "/files"):
             q = req.url.params["q"]
             hit = re.search(r"key='clip_file' and value='((?:[^'\\]|\\.)*)'", q)
@@ -95,10 +104,11 @@ class Base(unittest.TestCase):
         Y.CHUNK = 4
         D.DIR = self.t / "src"
         D._q.clear()
+        D._ok_folders.clear()
         D._state["error"] = None
         self.old_kick, D.kick = D.kick, lambda: None   # tests drive run_pass by hand, no worker thread
         (Y.YT_DIR / "client_secret.json").write_text(json.dumps({"installed": {"client_id": "c", "client_secret": "s"}}))
-        self.token(" ".join(Y.SCOPES))
+        self.token(" ".join(Y.SCOPES + Y.DRIVE_SCOPES))
         self.jobs = self.t / "jobs"
         self.mp4 = self.t / "clip.mp4"
         self.mp4.write_bytes(b"0123456789")
@@ -220,6 +230,20 @@ class Queue(Base):
         self.assertEqual(D.queue_project(self.jobs, pid), 0)   # ledger: never queued twice
         self.assertEqual(D.status()["uploaded_count"], 2)
 
+    def test_hand_made_folder_falls_back_to_own_folder(self):
+        self.fake.folders = set()  # drive.file cannot see the folder MJ made by hand: 404
+        pid = self.project()
+        D.queue_project(self.jobs, pid)
+        self.assertEqual(D.run_pass(), 1)
+        own = D.settings()["folder_id"]
+        self.assertTrue(own.startswith("dir"))
+        self.assertEqual(self.fake.created_folder, {"name": "Clipper clips", "mimeType": "application/vnd.google-apps.folder"})
+        self.assertEqual(self.fake.init_body["parents"], [own])
+        pid2 = self.project("job2")
+        D.queue_project(self.jobs, pid2)
+        D.run_pass()
+        self.assertEqual(sum(1 for m, u in self.fake.calls if m == "POST" and "upload" not in u), 1)  # made once
+
     def test_background_worker_uploads(self):
         D.kick = self.old_kick
         pid = self.project()
@@ -298,7 +322,12 @@ class Queue(Base):
         self.assertEqual(D.save_settings({"folder_id": ""})[0]["folder_id"], FOLDER)
         self.token(Y.UPLOAD_SCOPE)
         self.assertFalse(D.status()["can_drive"])
-        self.assertTrue(Y.DRIVE_SCOPE in Y.SCOPES)
+        self.assertFalse(Y.DRIVE_SCOPE in Y.SCOPES)  # Google refuses YouTube + Drive in one consent
+        (Y.YT_DIR / "drive_token.json").write_text(json.dumps(
+            {"access_token": "dtok", "refresh_token": "dref", "expires_at": time.time() + 3000, "scope": Y.DRIVE_SCOPE}))
+        self.assertTrue(D.status()["can_drive"])  # separate Drive sign-in
+        self.assertEqual(Y._access_token("drive"), "dtok")
+        self.assertEqual(Y._access_token(), "tok")
 
 
 class Cleanup(Base):

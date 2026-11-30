@@ -29,7 +29,10 @@ from . import sources as SRC
 UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
 DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"  # only files this app creates
 SCOPES = ["https://www.googleapis.com/auth/youtube.readonly",
-          "https://www.googleapis.com/auth/yt-analytics.readonly", UPLOAD_SCOPE, DRIVE_SCOPE]
+          "https://www.googleapis.com/auth/yt-analytics.readonly", UPLOAD_SCOPE]
+# Google refuses YouTube + Drive scopes in one consent ("scopes that cannot be requested together"),
+# so Drive has its own sign-in and token file.
+DRIVE_SCOPES = [DRIVE_SCOPE]
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 YT = "https://www.googleapis.com/youtube/v3"
@@ -54,8 +57,8 @@ def _secret_path():
     return YT_DIR / "client_secret.json"
 
 
-def _token_path():
-    return YT_DIR / "token.json"
+def _token_path(kind="youtube"):
+    return YT_DIR / ("drive_token.json" if kind == "drive" else "token.json")
 
 
 def _client_cfg():
@@ -67,18 +70,18 @@ def _client_cfg():
         raise YTError(f"No Google OAuth client found. Copy client_secret.json into {YT_DIR}") from None
 
 
-def _load_token():
+def _load_token(kind="youtube"):
     try:
-        return json.loads(_token_path().read_text(encoding="utf-8"))
+        return json.loads(_token_path(kind).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
 
-def _save_token(tok):
+def _save_token(tok, kind="youtube"):
     YT_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = _token_path().with_suffix(".tmp")
+    tmp = _token_path(kind).with_suffix(".tmp")
     tmp.write_text(json.dumps(tok), encoding="utf-8")
-    os.replace(tmp, _token_path())
+    os.replace(tmp, _token_path(kind))
 
 
 def _http():
@@ -105,15 +108,17 @@ def _json(r):
         return {}
 
 
-def _access_token():
-    tok = _load_token()
+def _access_token(kind="youtube"):
+    if kind == "drive" and not _load_token("drive").get("refresh_token"):
+        kind = "youtube"  # older sign-ins may carry the Drive scope on the YouTube token
+    tok = _load_token(kind)
     if not tok.get("refresh_token"):
         raise YTError("YouTube is not connected. Click Connect YouTube.")
     if tok.get("access_token") and tok.get("expires_at", 0) > time.time() + 60:
         return tok["access_token"]
     j = _token_request({"grant_type": "refresh_token", "refresh_token": tok["refresh_token"]})
     tok.update(access_token=j["access_token"], expires_at=time.time() + int(j.get("expires_in", 3600)))
-    _save_token(tok)
+    _save_token(tok, kind)
     return tok["access_token"]
 
 
@@ -149,7 +154,7 @@ def _pkce():
     return verifier, challenge
 
 
-def connect(on_url=None, open_browser=True):
+def connect(on_url=None, open_browser=True, kind="youtube"):
     """Blocking: loopback server, consent URL, wait up to 5 min for the code, save token.
     `on_url(auth_url)` is called as soon as the URL exists. Returns status()."""
     cid, _ = _client_cfg()
@@ -161,7 +166,7 @@ def connect(on_url=None, open_browser=True):
             if "code" in q or "error" in q:
                 got.update(q)
             ok = "code" in q
-            body = ("<h2>YouTube connected. You can close this tab.</h2>" if ok else "<h2>Waiting for sign-in...</h2>").encode()
+            body = (f"<h2>{'Google Drive' if kind == 'drive' else 'YouTube'} connected. You can close this tab.</h2>" if ok else "<h2>Waiting for sign-in...</h2>").encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -177,7 +182,7 @@ def connect(on_url=None, open_browser=True):
     verifier, challenge = _pkce()
     state = secrets.token_urlsafe(16)
     url = AUTH_URL + "?" + urlencode({
-        "client_id": cid, "redirect_uri": redirect, "response_type": "code", "scope": " ".join(SCOPES),
+        "client_id": cid, "redirect_uri": redirect, "response_type": "code", "scope": " ".join(DRIVE_SCOPES if kind == "drive" else SCOPES),
         "code_challenge": challenge, "code_challenge_method": "S256", "state": state,
         "access_type": "offline", "prompt": "consent"})
     with _state_lock:
@@ -199,11 +204,12 @@ def connect(on_url=None, open_browser=True):
         if not j.get("refresh_token"):
             raise YTError("Google did not return a refresh token. Remove Clipper at myaccount.google.com/permissions and connect again.")
         _save_token({"access_token": j["access_token"], "refresh_token": j["refresh_token"], "scope": j.get("scope", ""),
-                     "expires_at": time.time() + int(j.get("expires_in", 3600))})
-        try:
-            _remember_channel(_channel())
-        except YTError:
-            pass  # connected anyway; the sync reports the API problem
+                     "expires_at": time.time() + int(j.get("expires_in", 3600))}, kind)
+        if kind == "youtube":
+            try:
+                _remember_channel(_channel())
+            except YTError:
+                pass  # connected anyway; the sync reports the API problem
     except YTError as e:
         with _state_lock:
             _state["error"] = str(e)
@@ -217,7 +223,7 @@ def connect(on_url=None, open_browser=True):
 def status():
     tok = _load_token()
     with _state_lock:
-        granted = str(tok.get("scope", "")).split()
+        granted = str(tok.get("scope", "")).split() + str(_load_token("drive").get("scope", "")).split()
         return {"connected": bool(tok.get("refresh_token")), "channel": tok.get("channel"),
                 "can_upload": UPLOAD_SCOPE in granted, "can_drive": DRIVE_SCOPE in granted,
                 "error": _state["error"], "connecting": _state["connecting"]}

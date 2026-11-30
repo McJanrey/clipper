@@ -119,9 +119,9 @@ export async function render(page) {
     if (yt.connected || yt.error || !yt.connecting) { clearInterval(ytPoll); ytPoll = null; }
     if (!destroyed && tracker.querySelector(".ytrow")) tracker.querySelector(".ytrow").replaceWith(ytRow());
   }
-  async function ytConnect() {
+  async function ytConnect(kind = "youtube") {
     try {
-      const d = await api("/api/youtube/connect", { method: "POST" });
+      const d = await api(`/api/youtube/connect?kind=${kind}`, { method: "POST" });
       window.open(d.auth_url, "_blank", "noopener");
       toast("Finish signing in to Google in your browser");
       clearInterval(ytPoll);
@@ -142,9 +142,9 @@ export async function render(page) {
   function ytRow() {
     return h("div", { class: "row wrap ytrow", style: { gap: "8px" } },
       h("span", { class: "chip" }, h("i", { class: `status-dot ${yt.connected ? "pos" : ""}` }), yt.connected ? `${yt.channel || "YouTube"} connected` : "Not connected"),
-      yt.connected && drv.enabled ? (drv.can_drive ? h("span", { class: "chip" }, "Drive backup on") : h("span", { class: "chip neg", title: "Use the Reconnect YouTube button" }, "Reconnect YouTube to allow Drive backup")) : null,
+      yt.connected && drv.enabled ? (drv.can_drive ? h("span", { class: "chip" }, "Drive backup on") : h("button", { class: "btn sm", onclick: () => ytConnect("drive") }, "Connect Google Drive")) : null,
       yt.error ? h("span", { class: "hint", style: { color: "#ff8a8e" }, role: "alert" }, yt.error) : null,
-      h("button", { class: "btn sm", onclick: ytConnect }, yt.connected ? "Reconnect YouTube" : "Connect YouTube"),
+      h("button", { class: "btn sm", onclick: () => ytConnect() }, yt.connected ? "Reconnect YouTube" : "Connect YouTube"),
       yt.connected ? h("button", { class: "btn sm primary", "aria-busy": ytBusy ? "true" : null, disabled: ytBusy, onclick: ytSync }, "Sync stats") : null);
   }
 

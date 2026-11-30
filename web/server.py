@@ -1334,11 +1334,12 @@ def youtube_status():
 
 
 @app.post("/api/youtube/connect")
-def youtube_connect():
+def youtube_connect(kind: str = "youtube"):
     if YTS.status()["connecting"]:
         return _err("Sign-in already in progress. Finish it in your browser.", 409)
+    kind = "drive" if kind == "drive" else "youtube"
     q: "queue.Queue" = queue.Queue()
-    threading.Thread(target=lambda: YTS.connect(on_url=q.put), daemon=True).start()
+    threading.Thread(target=lambda: YTS.connect(on_url=q.put, kind=kind), daemon=True).start()
     try:
         return {"auth_url": q.get(timeout=10)}
     except queue.Empty:

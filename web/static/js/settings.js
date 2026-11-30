@@ -76,7 +76,7 @@ export async function render(page) {
   const drvLine = h("p", { class: "hint", role: "status" }), drvList = h("div", { class: "stack", style: { gap: "4px" } });
   const drvFolder = h("input", { class: "input", value: drv.folder_id, maxlength: 100, "aria-label": "Drive folder id", oninput: (e) => { drv.folder_id = e.target.value.trim(); } });
   const drvText = () => (drv.last_error ? drv.last_error
-    : !drv.can_drive ? "Reconnect YouTube to allow Drive backup (Sources page, same Connect button)."
+    : !drv.can_drive ? "Connect Google Drive to turn on the backup (Sources page, next to YouTube)."
     : `${drv.uploaded_count} on Drive, ${drv.queued} waiting. Last Sunday cleanup: ${drv.last_cleanup || "never"}.`);
   const drvDraw = () => { drvLine.textContent = drvText(); drvLine.style.color = drv.last_error ? "#ff8a8e" : ""; };
   drvDraw();

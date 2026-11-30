@@ -69,6 +69,9 @@ def _update(fn):
         _save(j)
 
 
+OWN_FOLDER = "Clipper clips"
+
+
 def settings():
     j = _load()
     return {"enabled": j.get("enabled", True) is not False, "folder_id": j.get("folder_id") or DEFAULT_FOLDER}
@@ -106,7 +109,7 @@ def _error(r):
 
 
 def _call(c, method, url, **kw):
-    r = c.request(method, url, headers={"Authorization": f"Bearer {YTS._access_token()}"}, **kw)
+    r = c.request(method, url, headers={"Authorization": f"Bearer {YTS._access_token('drive')}"}, **kw)
     if r.status_code >= 400:
         raise _error(r)
     return r
@@ -151,7 +154,7 @@ def upload_clip(path, name, folder_id, app_props, c=None):
         r = c.post(
             UPLOAD, params={"uploadType": "resumable", "fields": "id"},
             json={"name": name, "parents": [folder_id], "appProperties": props},
-            headers={"Authorization": f"Bearer {YTS._access_token()}", "X-Upload-Content-Length": str(total),
+            headers={"Authorization": f"Bearer {YTS._access_token('drive')}", "X-Upload-Content-Length": str(total),
                      "X-Upload-Content-Type": "video/mp4"})
         if r.status_code != 200 or not r.headers.get("Location"):
             raise _error(r)
@@ -264,8 +267,30 @@ def sync_all(jobs_dir):
 
 
 # ---------- worker ----------
+_ok_folders = set()
+
+
+def _usable_folder(c):
+    """The folder id to upload into. drive.file only lets Clipper see folders it created itself, so a
+    folder made by hand answers 404: then Clipper makes its own "Clipper clips" folder once and uses it
+    from now on (it can be moved anywhere in Drive afterwards, the id stays the same)."""
+    fid = settings()["folder_id"]
+    if fid in _ok_folders:
+        return fid
+    r = c.get(f"{API}/files/{fid}", params={"fields": "id"},
+              headers={"Authorization": f"Bearer {YTS._access_token('drive')}"})
+    if r.status_code == 404:
+        fid = YTS._json(_call(c, "POST", f"{API}/files", params={"fields": "id"},
+                              json={"name": OWN_FOLDER, "mimeType": "application/vnd.google-apps.folder"}))["id"]
+        _update(lambda j: j.update(folder_id=fid))
+    elif r.status_code >= 400:
+        raise _error(r)
+    _ok_folders.add(fid)
+    return fid
+
+
 def _process(it, c):
-    folder = settings()["folder_id"]
+    folder = _usable_folder(c)
     ent = _load()["files"].get(it["clip_file"]) or {}
     if ent.get("drive_id") and not ent.get("deleted_at"):
         if it["scheduled_at"] and ent.get("scheduled_at") != it["scheduled_at"]:
@@ -385,7 +410,7 @@ def cleanup(dry_run=True, now=None):
             gone.append({"id": f["id"], "name": f.get("name", ""), "created": f.get("createdTime", "")})
         if not dry_run:
             for g in list(gone):
-                r = c.delete(f"{API}/files/{g['id']}", headers={"Authorization": f"Bearer {YTS._access_token()}"})
+                r = c.delete(f"{API}/files/{g['id']}", headers={"Authorization": f"Bearer {YTS._access_token('drive')}"})
                 if r.status_code >= 400 and r.status_code != 404:  # 404 = already gone
                     raise _error(r)
     if not dry_run and gone:
