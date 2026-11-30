@@ -369,6 +369,30 @@ STOP = set("this that with from they them their have has had what when your just
            "been were will would could should over only very much more most some host guest".split())
 
 
+# Titles use the bigger model when it is installed: in MJ's 2026-11-30 test on 12 Caleb Hammer
+# clips it wrote far more specific hooks than llama3.1:8b (which put TERRIBLE/ZERO on 8 of 12).
+# ~17 s per clip vs ~5 s on the RTX 2080 (it does not fully fit in 8 GB).
+TITLE_MODEL = "gemma3:12b"
+_TITLE_MODEL_OK = None
+
+
+def title_model(default):
+    """TITLE_MODEL if Ollama has it, else `default`. Checked once per process."""
+    global _TITLE_MODEL_OK
+    if _TITLE_MODEL_OK is None:
+        try:
+            with urllib.request.urlopen(OLLAMA_BASE + "/api/tags", timeout=2) as r:
+                names = {m.get("name") for m in json.loads(r.read()).get("models", [])}
+            _TITLE_MODEL_OK = TITLE_MODEL in names
+        except Exception:  # noqa: BLE001
+            _TITLE_MODEL_OK = False
+    return TITLE_MODEL if _TITLE_MODEL_OK else default
+
+
+def _caps(title):
+    return {w for w in (re.sub(r"[^A-Za-z]", "", x) for x in str(title or "").split()) if len(w) >= 3 and w.isupper()}
+
+
 def score_title(title, text, avoid=()):
     """Code check of a candidate hook title against HOOK_RULE; higher is better. Pure, unit-tested."""
     words = str(title or "").split()
@@ -388,6 +412,8 @@ def score_title(title, text, avoid=()):
         s -= 10.0
     if is_dupe_title(title, avoid or ()):
         s -= 5.0
+    used = set().union(*(_caps(a) for a in avoid)) if avoid else set()
+    s -= 1.0 * len(_caps(title) & used)  # every title shouting TERRIBLE reads like a template
     return s
 
 
@@ -407,7 +433,7 @@ def title_for(model, snippet: str, seed: int = 0, temperature: float = 0.7,
     )
     cands = []  # the old batch title only stands in when the LLM gives nothing (it is the weak one)
     try:
-        raw = _llm_json(prompt, model, temperature)
+        raw = _llm_json(prompt, title_model(model), temperature, timeout=180)
         cands += [str(t).strip().strip('"')[:80] for t in (raw.get("titles") or []) + [raw.get("title")] if t]
     except Exception:  # noqa: BLE001
         pass

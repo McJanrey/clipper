@@ -149,9 +149,9 @@ def detect_clips(video, wav, words, duration, model="llama3.1:8b", n=40,
     # title the surviving action clips (cheap: only the ones we keep)
     seen = list(avoid_titles or []) + [c["title"] for c in kept if c.get("title")]
     for c in kept:
-        if c.get("source") in ("action", "chat") and not c.get("title"):
+        if c.get("source") in ("action", "chat"):  # judged titles get the same best-of-5 pass
             c["title"] = title_for(model, c.get("_snippet", ""), seed=c.get("_seed", 0),
-                                   context=context, avoid=seen)
+                                   context=context, avoid=seen, extra=[c.get("title")])
             seen.append(c["title"])
     # unique vs the session's existing titles and each other (best-scored clip keeps its title)
     dedupe_titles(kept, model, avoid_titles or (), context,

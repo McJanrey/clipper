@@ -212,3 +212,16 @@ def test_ad_reads_are_detected():
     assert not pick.is_ad_read("she has had 27 jobs in the last year and he pays for everything")
     assert not pick.is_ad_read("you should check it out, the loan was a mistake")  # one hit is not an ad
     assert not pick.is_ad_read("their approach in april was a sign of trouble")  # 'apr' only as a word
+
+
+def test_score_title_penalises_reused_caps_word():
+    text = "her nagging every day and his job history"
+    assert pick.score_title("Her Nagging Is EVERY Day", text, avoid=["His Job Is TERRIBLE"]) > \
+        pick.score_title("Her Nagging Is TERRIBLE", text, avoid=["His Job Is TERRIBLE"])
+
+
+def test_title_model_falls_back_when_not_installed(monkeypatch):
+    monkeypatch.setattr(pick, "_TITLE_MODEL_OK", False)
+    assert pick.title_model("llama3.1:8b") == "llama3.1:8b"
+    monkeypatch.setattr(pick, "_TITLE_MODEL_OK", True)
+    assert pick.title_model("llama3.1:8b") == pick.TITLE_MODEL
