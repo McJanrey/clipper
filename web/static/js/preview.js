@@ -77,6 +77,7 @@ export function livePreview({ P, fname, cur, words, renderedStart, dur, inRange,
     video.addEventListener("play", () => { setPlayIcon(); loop(); });
     video.addEventListener("pause", () => { setPlayIcon(); paint(); });
     video.addEventListener("seeked", paint);
+    video.addEventListener("seeking", () => state.onSeek && state.onSeek());
     wireCrop();
     new ResizeObserver(paint).observe(ctl.stage);
     drawPoints(); paint();
@@ -109,8 +110,14 @@ export function livePreview({ P, fname, cur, words, renderedStart, dur, inRange,
     ctl.stage.style.aspectRatio = full ? OUT[aspect].join(" / ") : `${sdim()[0]} / ${sdim()[1]}`;
     ctl.stage.style.maxWidth = `${64 * (full ? OUT[aspect][0] / OUT[aspect][1] : sdim()[0] / sdim()[1])}vh`;
     Object.assign(video.style, full ? { width: pc(1 / w.w), height: pc(1 / w.h), left: pc(-(w.cx - w.w / 2) / w.w), top: pc(-(w.cy - w.h / 2) / w.h) } : { width: "100%", height: "100%", left: "0", top: "0" });
+    // timeline zoom edit at this moment ({z, cx, cy} or null): scale the picture in output view, shrink the frame outline otherwise
+    const zz = state.zoomFn ? state.zoomFn(cur.start + rel) : null;
+    // split view has no single output frame, so there the footage itself is scaled as an approximation
+    if (zz && (full || split)) { video.style.transformOrigin = full ? `${pc((zz.cx + (w.cx - w.w / 2) / w.w) * w.w)} ${pc((zz.cy + (w.cy - w.h / 2) / w.h) * w.h)}` : `${pc(zz.cx)} ${pc(zz.cy)}`; video.style.transform = `scale(${r3(zz.z)})`; }
+    else { video.style.transform = ""; video.style.transformOrigin = ""; }
+    const zs = zz && !full && !split ? { l: zz.cx * w.w * (1 - 1 / zz.z), t: zz.cy * w.h * (1 - 1 / zz.z), k: 1 / zz.z } : { l: 0, t: 0, k: 1 };
     ctl.crop.style.display = full || split ? "none" : "block";
-    Object.assign(ctl.crop.style, { left: pc(w.cx - w.w / 2), top: pc(w.cy - w.h / 2), width: pc(w.w), height: pc(w.h) });
+    Object.assign(ctl.crop.style, { left: pc(w.cx - w.w / 2 + zs.l), top: pc(w.cy - w.h / 2 + zs.t), width: pc(w.w * zs.k), height: pc(w.h * zs.k) });
     ctl.crop.classList.toggle("fixed", cur.reframe !== "manual");
     Object.assign(ctl.capwin.style, full ? { left: "0", top: "0", width: "100%", height: "100%" } : { left: pc(w.cx - w.w / 2), top: pc(w.cy - w.h / 2), width: pc(w.w), height: pc(w.h) });
     ctl.capwin.style.display = split ? "none" : "block";
@@ -125,6 +132,7 @@ export function livePreview({ P, fname, cur, words, renderedStart, dur, inRange,
     const t = relT();
     ctl.head.style.left = pc(clamp(t, 0, len()) / len());
     ctl.tcl.textContent = fmtTime(clamp(t, 0, len()), true);
+    if (state.onPaint) state.onPaint(cur.start + clamp(t, 0, len()), !video.paused);
   }
   function paintCaption() {
     const m = CAP_M[aspect], [ow, oh] = OUT[aspect], hgt = ctl.capwin.clientHeight;
@@ -281,5 +289,10 @@ export function livePreview({ P, fname, cur, words, renderedStart, dur, inRange,
         h("button", { class: "btn sm", type: "button", disabled: !cur.path.length, onclick: () => { cur.path.length = 0; sel = -1; changed(); } }, "Clear all")));
   }
   state.paint = paint; state.pause = () => video && video.pause();
+  // timeline hooks: source-second clock, seek and play state of the preview (null/false until the footage is ready)
+  state.time = () => (video && ctl.stage ? cur.start + clamp(relT(), 0, len()) : null);
+  state.seekTo = (s) => { if (video && ctl.stage) seek(clamp(s - cur.start, 0, len())); };
+  state.playing = () => !!video && !video.paused;
+  state.onPaint = null; state.onSeek = null; state.zoomFn = null;
   return state;
 }

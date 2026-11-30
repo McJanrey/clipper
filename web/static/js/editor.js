@@ -1,5 +1,6 @@
 import { h, api, icon, clear, toast, fmtTime, fmtDur, clipUrl, capBlock, seg, switchEl, aspectIcon, menu, errorState, skeletons, copyText } from "./core.js";
 import { livePreview } from "./preview.js";
+import { timeline } from "./timeline.js";
 import { clipFamilies, scoreBars, ytText } from "./project.js";
 
 const PAD = 20; // seconds of context shown around the clip so the trim can be widened
@@ -28,6 +29,7 @@ export async function render(page, pid, fname) {
     path: (spec.crop_path || []).map((p) => ({ t: +p.t, x: +p.x, y: +p.y, zoom: +p.zoom })),
     position: (spec.style && spec.style.position) || "bottom", size: (spec.style && spec.style.size) || 1,
     silence: spec.silence_ms || 0, fillers: !!spec.remove_fillers,
+    edits: spec.edits || [], // zoom/sfx, source seconds
   };
   const renderedCuts = (spec.cuts || []).map((c) => [+c[0], +c[1]]);
   const renderedStart = cur.start, renderedEnd = cur.end;
@@ -62,9 +64,17 @@ export async function render(page, pid, fname) {
     trimUI.head(s);
     let idx = -1;
     for (let i = 0; i < wEls.length; i++) { if (words[i].start <= s && words[i].end > s) { idx = i; break; } }
+    if (!(srcOk && view === "live")) tl.tick(s, false, false);
     if (idx !== nowIdx) { if (wEls[nowIdx]) wEls[nowIdx].classList.remove("now"); nowIdx = idx; if (wEls[idx]) wEls[idx].classList.add("now"); }
   });
-  let nowIdx = -1;
+  let nowIdx = -1, vraf = 0;
+  video.addEventListener("play", () => { const step = () => { if (video.paused) return; if (!(srcOk && view === "live")) tl.tick(toSource(video.currentTime), false, false); vraf = requestAnimationFrame(step); }; vraf = requestAnimationFrame(step); });
+  cleanups.push(() => cancelAnimationFrame(vraf));
+  const seekSrc = (s) => { // timeline click: move whichever preview is showing
+    if (srcOk && view === "live") { lp.seekTo(s); return; }
+    const c = toClip(s) ?? (s < renderedStart ? 0 : null);
+    video.currentTime = c ?? (video.duration || 0);
+  };
   const aspectSeg = Object.keys(files).length > 1 ? seg(Object.keys(files).map((a) => [a, a]), shown, setShown, "Preview size") : null;
 
   // ---- trim ----
@@ -206,6 +216,12 @@ export async function render(page, pid, fname) {
     onSource: (ok, note) => { srcOk = ok; srcNote.textContent = ok ? "" : `${note || "No source footage."} Framing is limited to the options below, and the preview shows the rendered clip.`;
       if (ok) view = "live"; drawView(); drawReframe(); drawCam(); applyView(); lp.redraw(); } });
   cleanups.push(lp.destroy);
+  const tl = timeline({ P: pid, fname: entry.file, cur, words, extraCuts, inRange: (w) => inRange(w), seekSrc, onChange: () => dirty(true) });
+  tl.ready = true;
+  cleanups.push(tl.destroy);
+  lp.zoomFn = (s) => tl.zoomAt(s);
+  lp.onSeek = () => tl.seeking();
+  lp.onPaint = (s, playing) => { if (view === "live") tl.tick(s, true, playing); };
 
   const hook = h("input", { class: "input", value: cur.title, maxlength: 80, "aria-label": "Hook title", oninput: (e) => { cur.title = e.target.value; dirty(); } });
   const hookBtn = h("button", { class: "btn", type: "button", onclick: async () => {
@@ -226,14 +242,14 @@ export async function render(page, pid, fname) {
   const status = h("span", { class: "muted", "aria-live": "polite" });
   const renderBtn = h("button", { class: "btn primary lg", disabled: noTr, onclick: doRender }, icon("scissors"), "Render new version");
   let isDirty = false;
-  function dirty() { if (!isDirty) { isDirty = true; status.textContent = "Unrendered changes"; } if (lp) lp.redraw(); }
+  function dirty(fromTl) { if (!isDirty) { isDirty = true; status.textContent = "Unrendered changes"; } if (lp) lp.redraw(); if (!fromTl && tl.ready) tl.redraw(); }
   async function doRender() {
     const edits = words.filter((w) => w.text !== w.loaded).map((w) => ({ start: w.start, word: w.text }));
     const ranges = [...words.filter((w) => w.cut && inRange(w)).map((w) => [w.start, w.end]), ...extraCuts.filter(([a, b]) => a >= cur.start && b <= cur.end)];
     const body = {
       start: cur.start, end: cur.end, title: cur.showTitle ? cur.title.trim() : "", word_edits: edits, remove_ranges: ranges, reset_cuts: true,
       caption_style: cur.caption, aspects: cur.aspects, reframe: cur.reframe, cam_box: cur.cam, game_box: cur.game, crop_path: cur.reframe === "manual" ? cur.path : null, style: { position: cur.position, size: cur.size },
-      silence_ms: cur.silence, remove_fillers: cur.fillers, nvenc: true,
+      silence_ms: cur.silence, remove_fillers: cur.fillers, edits: tl.payload(), nvenc: true,
     };
     renderBtn.setAttribute("aria-busy", "true");
     const t0 = Date.now();
@@ -263,12 +279,13 @@ export async function render(page, pid, fname) {
     h("div", { class: "card", style: { padding: "12px", display: "grid", gap: "8px" } }, h("div", { class: "row between" }, h("span", { class: "muted" }, "Score"), h("span", { class: `num ${entry.score >= 85 ? "" : ""}`, style: { color: entry.score >= 85 ? "var(--accent)" : "" } }, String(entry.score || 0))),
       scoreBars(entry) || h("p", { class: "hint" }, "No score breakdown for this clip"), entry.score_reason ? h("p", { class: "hint" }, entry.score_reason) : null));
 
-  const right = h("div", { class: "stack-lg", style: { minWidth: 0 } },
+  const rightTop = h("div", { class: "stack-lg", style: { minWidth: 0 } },
     sect("Trim and transcript", "Drag the amber handles, or focus one and use the arrow keys. Shift moves a full second.",
       trimUI.el, trimUI.nums,
       noTr ? h("div", { class: "notice" }, icon("info"), h("p", null, "This project has no saved transcript, so words cannot be cut or fixed and new versions cannot be rendered. Re-run the video from Home to enable editing.")) : null,
       h("div", { class: "row between wrap" }, modeSeg, cutCount),
-      box, h("p", { class: "hint" }, "Click a word to cut it, shift-click to cut a range. Faded words are outside the clip: click one to extend the trim to it.")),
+      box, h("p", { class: "hint" }, "Click a word to cut it, shift-click to cut a range. Faded words are outside the clip: click one to extend the trim to it.")));
+  const rest = h("div", { class: "stack-lg ed-rest" },
     h("div", { class: "ed-settings" },
       sect("Captions", null, cb.el),
       sect("Frame", null, h("div", { class: "field" }, h("span", null, "Output sizes"), h("div", { class: "checks" }, aspectEls)),
@@ -285,7 +302,7 @@ export async function render(page, pid, fname) {
     h("a", { class: "back", href: `#/project/${P}` }, icon("left"), "Project"),
     h("div", { class: "page-head" }, h("div", null, h("h1", null, entry.title || "Clip"), h("p", { class: "num" }, `Version ${entry.version || 1}, ${fmtDur(entry.duration)}`)), h("div", { class: "actions" }, dlBtn)),
     edEl);
-  edEl.append(left, right);
+  edEl.append(left, rightTop, tl.el, rest);
   setShown(shown);
   paintWords();
   return { destroy() { cleanups.forEach((f) => f()); video.pause(); } };
