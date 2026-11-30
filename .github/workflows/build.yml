@@ -1,0 +1,74 @@
+name: build
+
+on:
+  push:
+    branches: [main, master, ui-redesign]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish this build as the update everyone gets"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # No test needs a GPU, Ollama or ffmpeg (all 163 pass on the plain Python runtime).
+      - name: Install
+        run: python -m pip install -r requirements.txt pytest pyinstaller uv
+
+      - name: Tests
+        run: python -m pytest -q tests
+
+      - name: Version
+        shell: pwsh
+        run: |
+          $v = python -c "from clipper.version import VERSION; print(VERSION)"
+          "VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Vendor uv
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force vendor | Out-Null
+          Copy-Item (Get-Command uv).Source vendor\uv.exe
+
+      - name: Build exe
+        run: pyinstaller clipper.spec --noconfirm --clean
+
+      - name: Check the exe
+        shell: pwsh
+        run: if (-not (Test-Path dist\Clipper\Clipper.exe)) { exit 1 }
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Installer
+        shell: pwsh
+        run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DMyVer=$env:VERSION installer.iss'
+
+      # Clipper.exe provisions a ~1 GB runtime on first launch, so it is not started here:
+      # the test only proves the silent install (what the in-app update runs) puts the files down.
+      - name: Silent install test
+        shell: pwsh
+        run: |
+          $p = Start-Process installer_out\Clipper-Setup.exe -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOLAUNCH" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit 1 }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Programs\Clipper\Clipper.exe")) { exit 1 }
+
+      # A push builds and tests only. Releasing (the in-app update everyone gets) is by hand:
+      # Actions > build > Run workflow, tick release, once the version is checked.
+      - name: Release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v${{ env.VERSION }}" installer_out\Clipper-Setup.exe --target ${{ github.sha }} --title "Clipper v${{ env.VERSION }}" --notes "Built from ${{ github.sha }}"

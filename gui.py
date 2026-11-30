@@ -48,7 +48,7 @@ PIP_PKGS = [
     "uvicorn",
     "pywebview",
 ]
-APP_VERSION = "1.8.1"  # bump on every release so installs re-sync source + deps
+APP_VERSION = "1.9.0"  # bump on every release so installs re-sync source + deps
 STAMP = os.path.join(APPSRC, ".version")
 
 
@@ -257,6 +257,8 @@ class Splash:
             pass
         env = child_env()
         env["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
+        if is_frozen():  # tells the app it is the installed one, so it may update itself (clipper/updater.py)
+            env["CLIPPER_INSTALL_DIR"] = os.path.dirname(sys.executable)
         subprocess.Popen([PYEXE, APP_PY], cwd=APPSRC, env=env, creationflags=NO_WINDOW)
 
     def _wait_app(self, timeout):

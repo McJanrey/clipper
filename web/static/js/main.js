@@ -56,7 +56,10 @@ const foot = $("#side-foot");
   try {
     const v = await api("/api/version");
     foot.append(h("div", { class: "row mono" }, `v${v.current}`), h("div", { class: "row" }, h("span", { class: "status-dot pos" }), "Local, no uploads"));
-    if (v.update) foot.append(h("button", { class: "update-link", onclick: () => { api("/api/open-release"); toast("Opening the download page"); } }, `Update to v${v.latest}`));
+    if (v.update) {
+      foot.append(h("a", { class: "update-link", href: "#/settings" }, `Update to v${v.latest}`));
+      status.prepend(h("a", { class: "sc update", href: "#/settings", title: "Open Settings to update" }, h("i"), h("span", null, `Update available: v${v.latest}`)));
+    }
   } catch { foot.append(h("div", { class: "row" }, "Local, no uploads")); }
 })();
 

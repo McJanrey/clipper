@@ -1,3 +1,4 @@
+import { updatePanel } from "./update.js";
 import { h, api, icon, clear, toast, seg, switchEl, aspectIcon, capBlock, LLMS, store, errorState, skeletons } from "./core.js";
 
 const FONTS = ["Arial Black", "Impact", "Segoe UI", "Arial", "Verdana", "Tahoma", "Trebuchet MS", "Georgia", "Bahnschrift", "Franklin Gothic Heavy"];
@@ -5,8 +6,8 @@ const CORNERS = [["top-left", "Top left"], ["top-right", "Top right"], ["bottom-
 
 export async function render(page) {
   page.append(h("div", { class: "page-head" }, h("div", null, h("h1", null, "Settings"))), h("div", { class: "stack-lg" }, ...skeletons(3, "skel", { height: "180px", borderRadius: "16px" })));
-  let s, o, lv;
-  try { [s, o, lv] = await Promise.all([api("/api/settings"), api("/api/options"), api("/api/live")]); }
+  let s, o, lv, ver = { current: "", update: false };
+  try { [s, o, lv] = await Promise.all([api("/api/settings"), api("/api/options"), api("/api/live")]); ver = await api("/api/version").catch(() => ver); }
   catch (e) { clear(page).append(h("div", { class: "page-head" }, h("h1", null, "Settings")), errorState(e.message, () => render(clear(page)))); return; }
   const brand = { ...s.brand }, def = { ...s.defaults }, live = { ...lv.settings };
   let llm = store.get("llm", LLMS[0].id), logoPath = "", logoVer = Date.now();
@@ -111,6 +112,7 @@ export async function render(page) {
         h("div", { class: "grid cols-3" }, f("Pause below (GB free)", num("min_free_gb", 0, 10000, 1)), f("Check channels every (s)", num("poll_s", 15, 3600)), f("Recordings at once", num("max_concurrent_recordings", 1, 4))),
         switchEl("Keep the raw recording after clipping", live.keep_raw, (v) => { live.keep_raw = v; }).el,
         h("p", { class: "hint" }, "Raw recordings are large. Leave this off unless you want to re-clip a stream later.")),
+      panel("Updates", "Clipper updates itself from its GitHub releases. Your clips, settings and YouTube sign-in stay.", updatePanel(ver)),
       h("div", { class: "savebar" }, saveBtn)));
   return { destroy() { timers.forEach((f) => f()); window.removeEventListener("pywebviewready", pickReady); } };
 }

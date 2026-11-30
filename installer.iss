@@ -3,7 +3,9 @@
 ; Build: iscc installer.iss   (run build.ps1 to do everything)
 
 #define MyApp "Clipper"
-#define MyVer "1.8.1"
+#ifndef MyVer
+#define MyVer "1.9.0"
+#endif
 #define MyPublisher "McJanrey"
 #define MyExe "Clipper.exe"
 
@@ -27,6 +29,10 @@ SetupIconFile=assets\clipper.ico
 #endif
 UninstallDisplayIcon={app}\{#MyExe}
 PrivilegesRequired=lowest
+; updates: close the running app, reuse the existing install dir (same AppId), never touch %LOCALAPPDATA%\Clipper (runtime, clips, settings)
+CloseApplications=yes
+RestartApplications=no
+UsePreviousAppDir=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -44,3 +50,11 @@ Name: "{autodesktop}\{#MyApp}"; Filename: "{app}\{#MyExe}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#MyExe}"; Description: "Launch {#MyApp}"; Flags: nowait postinstall skipifsilent
+; an in-app update runs silent: open Clipper again by itself (/NOLAUNCH for build tests)
+Filename: "{app}\{#MyExe}"; Flags: nowait runasoriginaluser; Check: WizardSilent and not NoLaunch
+
+[Code]
+function NoLaunch: Boolean;
+begin
+  Result := Pos('/NOLAUNCH', UpperCase(GetCmdTail)) > 0;
+end;

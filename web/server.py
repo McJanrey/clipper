@@ -38,6 +38,7 @@ from clipper import projects as PRJ
 from clipper import twitch as TW
 from clipper import livewatch as LW
 from clipper import ytstats as YTS
+from clipper import updater as UPD
 from clipper.captions import TEMPLATE_NAMES, CAPTION_PRESETS
 
 ROOT = Path(__file__).resolve().parent
@@ -354,39 +355,42 @@ def video_info(url: str):
         return {"title": "", "duration": 0, "thumbnail": "", "uploader": "", "error": str(e)}
 
 
-_ver_cache = {"latest": None, "t": 0.0}
+def _busy_reason() -> str:
+    """Why an update must wait (a recording or a job is running), else ''."""
+    lv = LIVE
+    if lv is not None and (lv.active or lv.processing):
+        return UPD.BUSY_MSG
+    if any(j.get("status") == "running" for j in list(JOBS.values()) + list(YT_JOBS.values()))             or any(b.get("status") == "running" for b in BATCHES.values()):
+        return "Finish or stop the running jobs first"
+    return ""
 
 
-def _ver_tuple(v):
-    try:
-        return tuple(int(x) for x in str(v).lstrip("v").split(".")[:3])
-    except Exception:  # noqa: BLE001
-        return (0,)
-
-
-def _github_latest():
-    """Latest release tag via the user's authed gh CLI (repo is private)."""
-    if time.time() - _ver_cache["t"] < 1800 and _ver_cache["latest"]:
-        return _ver_cache["latest"]
-    try:
-        out = subprocess.run(
-            ["gh", "api", f"repos/{REPO}/releases/latest", "--jq", ".tag_name"],
-            capture_output=True, text=True, timeout=12, creationflags=NO_WINDOW,
-        )
-        tag = out.stdout.strip().lstrip("v")
-        if tag:
-            _ver_cache.update(latest=tag, t=time.time())
-            return tag
-    except Exception:  # noqa: BLE001
-        pass
-    return None
+UPD.busy = _busy_reason
 
 
 @app.get("/api/version")
-def version():
-    latest = _github_latest()
-    update = bool(latest and _ver_tuple(latest) > _ver_tuple(VERSION))
-    return {"current": VERSION, "latest": latest, "update": update}
+def version(force: bool = False):
+    try:
+        info = UPD.check(force)
+    except UPD.UpdateError as e:
+        return {"current": VERSION, "latest": None, "update": False, "error": str(e), "installed": UPD.installed()}
+    return {"current": VERSION, "latest": info["version"], "update": info["update"], "notes": info["notes"],
+            "size": info["size"], "installed": UPD.installed(), "source_msg": None if UPD.installed() else UPD.SOURCE_MSG,
+            "busy": _busy_reason() or None}
+
+
+@app.post("/api/update/install")
+def update_install():
+    try:
+        UPD.begin()
+    except UPD.UpdateError as e:
+        return _err(str(e), 409)
+    return {"started": True}
+
+
+@app.get("/api/update/progress")
+def update_progress():
+    return UPD.progress()
 
 
 @app.get("/api/open-release")
