@@ -65,7 +65,7 @@ export async function render(page) {
           h("span", { class: `chip ${rec ? "neg" : ""}` }, state)),
         c.live ? h("p", { class: "muted" }, `${c.viewers.toLocaleString()} viewers${c.game ? ", " + c.game : ""}`) : null,
         c.title ? h("p", { class: "faint", style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: c.title }, c.title) : null,
-        h("p", { class: "faint num", style: { fontSize: "12px" } }, `${c.chunk_s / 60} min chunks, score ${c.min_score}+, up to ${c.max_clips} clips${c.source_slug ? `, profile ${c.source_slug}` : ""}`),
+        chSettings(c, put, s),
         s ? h("div", { class: "stack", style: { gap: "8px" } },
           h("div", { class: "kv" }, h("span", null, h("b", null, s.clip_count), " clips found"), h("span", null, h("b", null, s.chat_messages), " chat messages")),
           s.warn ? h("p", { class: "hint", style: { color: "var(--accent)" } }, s.warn) : null,
@@ -85,6 +85,26 @@ export async function render(page) {
             try { await api(`/api/live/channels/${encodeURIComponent(c.login)}`, { method: "DELETE" }); toast("Channel removed"); load(); } catch (e) { toast(e.message, "error"); }
           } }, icon("trash"), "Remove"))));
     });
+  }
+
+  // Editable per-channel limits. Clip limit + minimum score apply from the next finished chunk
+  // (the chunk processor reads them fresh); chunk length applies from the next recording.
+  function chSettings(c, put, s) {
+    const field = (label, value, o, key, toBody, hint) => {
+      const i = h("input", { class: "input sm num", type: "number", value, "aria-label": `${label} for ${c.login}`, ...o, onchange: async (e) => {
+        const v = +e.target.value;
+        if (!Number.isFinite(v) || v < o.min || v > o.max) { toast(`${label}: use ${o.min} to ${o.max}`, "error"); e.target.value = value; return; }
+        try { await put(toBody(v)); toast(`${label} saved${hint ? ". " + hint : ""}`); } catch (er) { toast(er.message, "error"); e.target.value = value; }
+      } });
+      return h("label", { class: "field" }, h("span", null, label), i);
+    };
+    const full = s && s.clip_count >= c.max_clips;
+    return h("div", { class: "stack", style: { gap: "6px" } },
+      h("div", { class: "grid", style: { gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "8px" } },
+        field("Max clips", c.max_clips, { min: 1, max: 200, step: 1 }, "max_clips", (v) => ({ max_clips: Math.round(v) }), "Applies from the next chunk"),
+        field("Min score", c.min_score, { min: 0, max: 100, step: 1 }, "min_score", (v) => ({ min_score: Math.round(v) }), "Applies from the next chunk"),
+        field("Chunk (min)", c.chunk_s / 60, { min: 1, max: 60, step: 1 }, "chunk_s", (v) => ({ chunk_s: Math.round(v) * 60 }), "Applies from the next recording")),
+      full ? h("p", { class: "hint", style: { color: "var(--accent)" } }, `Clip limit reached (${s.clip_count} of ${c.max_clips}). New clips only replace weaker ones. Raise Max clips to keep collecting.`) : null);
   }
 
   async function loadSessions() {
