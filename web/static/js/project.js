@@ -147,7 +147,12 @@ export async function render(page, pid) {
     let p;
     try { p = await getProject(); } catch (e) { clear(head); clear(body).append(errorState(e.message, load)); return; }
     drawHead(p);
-    if (p.status === "running") { watch(); }
+    if (p.status === "running" && p.mode === "live") {
+      // a live session has no single job to wait for: new clips appear on reload
+      clear(prog).append(h("div", { class: "card progress-card", role: "status" },
+        h("div", { class: "row" }, h("span", { class: "status-dot run" }), h("strong", { style: { fontWeight: 500 } }, "Live: recording"),
+          h("span", { class: "faint" }, `${p.clips.length} clips so far. New ones appear when you reopen this page.`))));
+    } else if (p.status === "running") { watch(); }
     else { clear(prog); }
     drawClips(p);
   }
@@ -175,7 +180,8 @@ export async function render(page, pid) {
 
   function drawClips(p) {
     clear(body);
-    if (p.status === "running") { body.append(h("div", { class: "cgrid" }, skeletons(5, "skel", { aspectRatio: "9/16", borderRadius: "12px" }))); return; }
+    // a live session stays "running" for the whole stream: show its clips as they land
+    if (p.status === "running" && !p.clips.length) { body.append(h("div", { class: "cgrid" }, skeletons(5, "skel", { aspectRatio: "9/16", borderRadius: "12px" }))); return; }
     if (!p.clips.length) {
       body.append(emptyState({ ic: "film", title: p.status === "failed" ? "No clips were made" : "No clips in this project",
         text: p.status === "failed" ? "The run ended without clips. Check that the link works and try a lower minimum score." : "Every moment scored below the minimum, or the clips were deleted.",

@@ -143,7 +143,9 @@ class Install(unittest.TestCase):
     def test_busy_after_download_keeps_app_running(self):
         calls = iter(["", "Finish or stop the live recordings first"])
         U.busy = lambda: next(calls)
+        # token() would shell out to `gh` through the mocked Popen; keep it out of this test
         with mock.patch("urllib.request.urlopen", return_value=Fake(DATA)), \
+                mock.patch.object(U, "token", return_value=None), \
                 mock.patch.object(U.subprocess, "Popen") as p:
             with self.assertRaises(U.UpdateError):
                 U.install(self.info)

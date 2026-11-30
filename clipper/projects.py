@@ -111,7 +111,8 @@ def _inside(pdir, name):
     if not n or n in (".", "..") or n != name:
         return None
     p = os.path.join(pdir, n)
-    return p if os.path.dirname(os.path.realpath(p)) == pdir else None
+    # compare real paths on both sides: a short 8.3 name (C:\Users\RUNNER~1) must still match
+    return p if os.path.dirname(os.path.realpath(p)) == os.path.realpath(pdir) else None
 
 
 def clip_files(pdir, entry):
