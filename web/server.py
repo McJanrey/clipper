@@ -38,6 +38,7 @@ from clipper import projects as PRJ
 from clipper import twitch as TW
 from clipper import livewatch as LW
 from clipper import ytstats as YTS
+from clipper import drive as DR
 from clipper import updater as UPD
 from clipper.captions import TEMPLATE_NAMES, CAPTION_PRESETS
 
@@ -224,7 +225,7 @@ def _update_stage(line: str, job: dict):
         job["events"].append({"stage": st, "pct": pct, "eta": eta, "status": "running"})
 
 
-def _run_job(job_id: str, req: ClipReq):
+def _run_job(job_id: str, req: ClipReq, mirror: bool = True):
     job = JOBS[job_id]
     outdir = JOBS_DIR / job_id
     outdir.mkdir(parents=True, exist_ok=True)
@@ -247,6 +248,8 @@ def _run_job(job_id: str, req: ClipReq):
     with RUN_LOCK:
         job["t0"] = time.time()  # reset so ETA excludes queue wait
         _run_subprocess(job_id, req, job, outdir)
+    if mirror and job.get("status") == "done":
+        DR.queue_project(JOBS_DIR, job_id)  # phone-review copy on Drive; never raises
 
 
 def _run_subprocess(job_id, req, job, outdir):
@@ -1058,7 +1061,7 @@ def _live_process(spec: dict) -> dict:
         vid_title=f"[live] {spec['login']} {spec['chunk']}", chat_peaks=spec["peaks"],
         context=spec.get("context", ""), avoid_titles=spec.get("avoid_titles"),
         llm_model=os.environ.get("CLIPPER_LLM_MODEL", "llama3.1:8b"))
-    _run_job(jid, req)
+    _run_job(jid, req, mirror=False)  # chunk clips move into the session project first; livewatch mirrors them
     outdir = JOBS_DIR / jid
     # zero clips on a quiet chunk is normal (clip.py says so); anything else is a pipeline failure
     ok = JOBS[jid]["status"] == "done" or bool(JOBS[jid].get("no_clips"))
@@ -1081,12 +1084,16 @@ def live() -> "LW.Manager":
     if LIVE is None:
         d = LW.Deps()
         d.process, d.package = _live_process, _live_package
+        d.after_merge = lambda pid: DR.queue_project(JOBS_DIR, pid)
         LIVE = LW.Manager(TWITCH_DIR, JOBS_DIR, d)
     return LIVE
 
 
 @app.on_event("startup")
 def _live_startup():
+    DR.DIR = SOURCES_DIR
+    if os.environ.get("CLIPPER_LIVE", "1") != "0":
+        DR.start_timer()
     if os.environ.get("CLIPPER_LIVE", "1") != "0":
         live().start()
 
@@ -1180,6 +1187,42 @@ def _all_clips():
     return out
 
 
+# ---------------- Google Drive mirror (phone review) ----------------
+
+def _drive_dir():
+    DR.DIR = SOURCES_DIR
+    return DR
+
+
+@app.get("/api/drive/status")
+def drive_status():
+    return _drive_dir().status()
+
+
+@app.put("/api/drive/settings")
+def drive_settings(body: dict):
+    s, errs = _drive_dir().save_settings(body)
+    return s if s else _err(errs)
+
+
+@app.post("/api/drive/sync")
+def drive_sync():
+    try:
+        return _drive_dir().sync_all(JOBS_DIR)
+    except YTS.YTError as e:
+        return _err(str(e))
+
+
+@app.post("/api/drive/cleanup")
+def drive_cleanup(dry_run: bool = True):
+    try:
+        return _drive_dir().cleanup(dry_run=dry_run)
+    except YTS.YTError as e:
+        return _err(str(e))
+    except httpx.HTTPError as e:
+        return _err(f"Could not reach Google Drive: {e}", 502)
+
+
 @app.get("/api/youtube/status")
 def youtube_status():
     return YTS.status()
@@ -1240,6 +1283,8 @@ def _run_schedule(jid: str, path: str, clip_file: str, source: str, title: str, 
     try:
         res = YTS.schedule_short(path, title, desc, when, progress=lambda p: job.update(pct=p))
         YTS.record_schedule(sources_dir, clip_file, source, title, res)
+        pid, _, fname = clip_file.partition("/")
+        DR.queue_scheduled(JOBS_DIR, pid, fname, res["publish_at"])
         res["label"] = SRC.et_label(SRC.to_eastern(res["publish_at"]))
         job.update(status="done", pct=100, result=res)
     except YTS.YTError as e:

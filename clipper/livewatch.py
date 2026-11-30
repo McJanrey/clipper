@@ -188,6 +188,7 @@ class Deps:
     free_gb = staticmethod(free_gb)
     process = None   # (spec) -> {ok, outdir, clips}; set by the server (uses the GPU lock)
     package = None   # (channel, project_id, projdir, entry, link) -> dict of extra clip fields
+    after_merge = None   # (project_id) -> None; called after new clips land in a session project
 
 
 class Manager:
@@ -590,6 +591,11 @@ class Manager:
         shutil.rmtree(jdir, ignore_errors=True)
         s["clip_count"] = len(clips)
         self._write_meta(s, "running" if s["state"] != "done" else "done")
+        if added and self.d.after_merge:
+            try:
+                self.d.after_merge(s["project_id"])
+            except Exception as ex:  # noqa: BLE001 - mirroring must not lose clips
+                self.event("error", f"after-merge hook failed: {ex}", s["login"], s["id"])
         return len(added)
 
     @staticmethod

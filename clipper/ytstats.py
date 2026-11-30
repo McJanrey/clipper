@@ -27,8 +27,9 @@ import httpx
 from . import sources as SRC
 
 UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file"  # only files this app creates
 SCOPES = ["https://www.googleapis.com/auth/youtube.readonly",
-          "https://www.googleapis.com/auth/yt-analytics.readonly", UPLOAD_SCOPE]
+          "https://www.googleapis.com/auth/yt-analytics.readonly", UPLOAD_SCOPE, DRIVE_SCOPE]
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 YT = "https://www.googleapis.com/youtube/v3"
@@ -216,8 +217,9 @@ def connect(on_url=None, open_browser=True):
 def status():
     tok = _load_token()
     with _state_lock:
+        granted = str(tok.get("scope", "")).split()
         return {"connected": bool(tok.get("refresh_token")), "channel": tok.get("channel"),
-                "can_upload": UPLOAD_SCOPE in str(tok.get("scope", "")).split(),
+                "can_upload": UPLOAD_SCOPE in granted, "can_drive": DRIVE_SCOPE in granted,
                 "error": _state["error"], "connecting": _state["connecting"]}
 
 
@@ -389,7 +391,7 @@ def permission_error(meta, channels):
     return None
 
 
-def _upload_chunks(c, loc, path, total, progress):
+def _upload_chunks(c, loc, path, total, progress, err=None, label="YouTube"):
     """PUT the file in CHUNK pieces. 308 = continue; 5xx/network error = ask the server where it stopped, up to UPLOAD_RETRIES."""
     hdr = {"Authorization": f"Bearer {_access_token()}"}
     pos, fails = 0, 0
@@ -415,10 +417,10 @@ def _upload_chunks(c, loc, path, total, progress):
                 progress(pos)
                 continue
             if r is not None and r.status_code < 500:
-                raise _api_error(r, "YouTube Data API v3", QUOTA_NOTE)
+                raise err(r) if err else _api_error(r, "YouTube Data API v3", QUOTA_NOTE)
             fails += 1
             if fails > UPLOAD_RETRIES:
-                raise YTError("YouTube upload kept failing. Try again in a few minutes.")
+                raise YTError(f"{label} upload kept failing. Try again in a few minutes.")
             time.sleep(0 if _transport else min(2 ** fails, 10))
 
 

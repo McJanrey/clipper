@@ -12,6 +12,8 @@ export async function render(page) {
   const brand = { ...s.brand }, def = { ...s.defaults }, live = { ...lv.settings };
   let llm = store.get("llm", LLMS[0].id), logoPath = "", logoVer = Date.now();
   const timers = [];
+  let drv = { enabled: true, can_drive: false, folder_id: "", queued: 0, uploaded_count: 0, last_cleanup: null, last_error: null };
+  try { drv = await api("/api/drive/status"); } catch { /* panel shows defaults */ }
 
   const f = (label, el, hint) => h("label", { class: "field" }, h("span", null, label), el, hint ? h("small", null, hint) : null);
   const panel = (title, sub, ...kids) => h("section", { class: "panel stack" }, h("div", null, h("h2", null, title), sub ? h("p", { class: "sub" }, sub) : null), ...kids);
@@ -70,6 +72,27 @@ export async function render(page) {
   }));
   const num = (key, min, max, step = 1) => h("input", { class: "input", type: "number", min, max, step, value: live[key], oninput: (e) => { live[key] = +e.target.value; } });
 
+  // ---- phone review (Google Drive) ----
+  const drvLine = h("p", { class: "hint", role: "status" }), drvList = h("div", { class: "stack", style: { gap: "4px" } });
+  const drvFolder = h("input", { class: "input", value: drv.folder_id, maxlength: 100, "aria-label": "Drive folder id", oninput: (e) => { drv.folder_id = e.target.value.trim(); } });
+  const drvText = () => (drv.last_error ? drv.last_error
+    : !drv.can_drive ? "Reconnect YouTube to allow Drive backup (Sources page, same Connect button)."
+    : `${drv.uploaded_count} on Drive, ${drv.queued} waiting. Last Sunday cleanup: ${drv.last_cleanup || "never"}.`);
+  const drvDraw = () => { drvLine.textContent = drvText(); drvLine.style.color = drv.last_error ? "#ff8a8e" : ""; };
+  drvDraw();
+  const drvBtn = (label, fn) => h("button", { class: "btn", type: "button", onclick: async (e) => {
+    const b = e.currentTarget; b.setAttribute("aria-busy", "true");
+    try { await fn(); } catch (er) { toast(er.message, "error"); } finally { b.removeAttribute("aria-busy"); try { drv = { ...drv, ...(await api("/api/drive/status")) }; } catch { /* keep */ } drvDraw(); }
+  } }, label);
+  const drvUpload = drvBtn("Upload all clips now", async () => {
+    await api("/api/drive/settings", { method: "PUT", body: { enabled: drv.enabled, folder_id: drv.folder_id } });
+    const r = await api("/api/drive/sync", { method: "POST" }); toast(`${r.queued} clip${r.queued === 1 ? "" : "s"} queued for Drive`);
+  });
+  const drvPreview = drvBtn("Preview Sunday cleanup", async () => {
+    const r = await api("/api/drive/cleanup?dry_run=true", { method: "POST" });
+    drvList.replaceChildren(h("p", { class: "hint" }, r.files.length ? `Would permanently delete ${r.files.length} file${r.files.length === 1 ? "" : "s"} older than 7 days (${r.kept_scheduled} kept because they are scheduled):` : `Nothing to delete. ${r.kept_recent} recent, ${r.kept_scheduled} scheduled.`),
+      ...r.files.map((x) => h("div", { class: "mono muted", style: { overflowWrap: "anywhere", fontSize: "12px" } }, x.name)));
+  });
   const saveBtn = h("button", { class: "btn primary lg", onclick: save }, icon("check"), "Save changes");
   async function save() {
     saveBtn.setAttribute("aria-busy", "true");
@@ -80,6 +103,7 @@ export async function render(page) {
       Object.assign(brand, saved.brand); Object.assign(def, saved.defaults);
       logoPath = ""; pathIn.value = ""; logoVer = Date.now(); drawLogo();
       await api("/api/live/settings", { method: "PUT", body: live });
+      await api("/api/drive/settings", { method: "PUT", body: { enabled: drv.enabled, folder_id: drv.folder_id } });
       store.set("llm", llm);
       toast("Settings saved");
     } catch (e) { toast(e.message, "error"); } finally { saveBtn.removeAttribute("aria-busy"); }
@@ -112,6 +136,12 @@ export async function render(page) {
         h("div", { class: "grid cols-3" }, f("Pause below (GB free)", num("min_free_gb", 0, 10000, 1)), f("Check channels every (s)", num("poll_s", 15, 3600)), f("Recordings at once", num("max_concurrent_recordings", 1, 4))),
         switchEl("Keep the raw recording after clipping", live.keep_raw, (v) => { live.keep_raw = v; }).el,
         h("p", { class: "hint" }, "Raw recordings are large. Leave this off unless you want to re-clip a stream later.")),
+      panel("Phone review (Google Drive)", "Every finished clip (9:16 only) is copied to a Drive folder so you can watch it on your phone. On Sundays (US Eastern) copies older than 7 days are deleted for good, except clips scheduled in the future.",
+        switchEl("Back up clips to Drive", drv.enabled, (v) => { drv.enabled = v; }).el,
+        f("Drive folder id", drvFolder, "The last part of the folder link. Save changes to apply."),
+        drvLine,
+        h("div", { class: "row wrap" }, drvUpload, drvPreview),
+        drvList),
       panel("Updates", "Clipper updates itself from its GitHub releases. Your clips, settings and YouTube sign-in stay.", updatePanel(ver)),
       h("div", { class: "savebar" }, saveBtn)));
   return { destroy() { timers.forEach((f) => f()); window.removeEventListener("pywebviewready", pickReady); } };
