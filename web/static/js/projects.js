@@ -1,6 +1,6 @@
 import { h, api, icon, clear, toast, fmtDate, fmtDur, thumbEl, skeletons, emptyState, errorState, confirmDialog, promptDialog, menu } from "./core.js";
 
-const STATUS = { done: ["pos", "Done"], running: ["run", "Processing"], failed: ["neg", "Failed"] };
+const STATUS = { done: ["pos", "Done"], running: ["run", "Processing"], failed: ["neg", "Failed"], stopped: ["neg", "Stopped"] };
 
 export function projectCard(p, { onChange } = {}) {
   const [dot, label] = STATUS[p.status] || ["", p.status || "Unknown"];

@@ -871,10 +871,18 @@ def clip_export(job_id: str, fname: str):
 def projects_list():
     items = PRJ.list_projects(str(JOBS_DIR))
     for it in items:
-        j = JOBS.get(it["id"])
-        if j and j["status"] == "running":
-            it["status"] = "running"
+        it["status"] = _live_status(it)
     return items
+
+
+def _live_status(s):
+    """meta.json says "running" forever if the app closed mid-job: no live job = "stopped"."""
+    j = JOBS.get(s["id"])
+    if j and j["status"] == "running":
+        return "running"
+    if s.get("status") == "running" and s.get("mode") != "live":
+        return "stopped"
+    return s.get("status")
 
 
 @app.get("/api/projects/{pid}")
@@ -883,7 +891,7 @@ def projects_get(pid: str):
     if not s:
         return JSONResponse({"error": "project not found"}, status_code=404)
     clips = PRJ.load_clips(str(JOBS_DIR / pid))
-    return {**s, "clips": [_decorate(c) for c in clips]}
+    return {**s, "status": _live_status(s), "clips": [_decorate(c) for c in clips]}
 
 
 @app.put("/api/projects/{pid}")

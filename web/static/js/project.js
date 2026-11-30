@@ -195,7 +195,7 @@ export async function render(page, pid) {
       const t = await promptDialog({ title: "Rename project", label: "Name", value: p.title }); if (!t) return;
       try { await api(`/api/projects/${encodeURIComponent(pid)}`, { method: "PUT", body: { title: t } }); toast("Project renamed"); load(); } catch (e) { toast(e.message, "error"); }
     } }, icon("pencil"));
-    const [dot, label] = ({ done: ["pos", "Done"], running: ["run", "Processing"], failed: ["neg", "Failed"] })[p.status] || ["", p.status];
+    const [dot, label] = ({ done: ["pos", "Done"], running: ["run", "Processing"], failed: ["neg", "Failed"], stopped: ["neg", "Stopped"] })[p.status] || ["", p.status];
     clear(head).append(h("div", { class: "proj-head" }, thumbEl(p.thumbnail, "film", p.duration),
       h("div", null, h("div", { class: "row" }, h("h1", null, p.title), rename),
         h("div", { class: "proj-meta" }, h("span", { class: "chip" }, h("i", { class: `status-dot ${dot}` }), label),

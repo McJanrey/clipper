@@ -184,3 +184,21 @@ def test_calibration_verdict_thresholds():
     flat = S.calibration([_row(50 + i, 100) for i in range(10)])
     assert "no pattern" in flat["verdict"]
     assert S.calibration([])["posted"] == 0
+
+
+def test_score_title_prefers_specific_grounded_hooks():
+    text = "she has had 27 jobs in the last year and her partner pays for everything"
+    good = pick.score_title("Her Partner Had 27 JOBS!", text)
+    assert good > pick.score_title("Crazy on the Bus", text)            # vague label
+    assert good > pick.score_title("Her Partner Had 40 JOBS!", text)    # number not in the clip
+    assert good > pick.score_title("Single Income Household BARELY Surviving", text)  # example echo
+    assert good > pick.score_title("Partner", text)                     # too short
+
+
+def test_title_for_picks_best_candidate(monkeypatch):
+    _capture(monkeypatch, {"what": "x", "titles": ["Crazy Moment", "Her Partner Had 27 JOBS!"]})
+    t = pick.title_for("m", "she has had 27 jobs in the last year and her partner pays", extra=["Wild Moment"])
+    assert t == "Her Partner Had 27 JOBS!"
+    _capture(monkeypatch, {})  # LLM gave nothing: the old title stands in
+    t = pick.title_for("m", "she has had 27 jobs in the last year and her partner pays", extra=["Wild Moment"])
+    assert t == "Wild Moment"

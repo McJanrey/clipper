@@ -348,22 +348,67 @@ def _llm_json(prompt, model, temperature, num_ctx=2048, timeout=120):
         return json.loads(json.loads(r.read()).get("response", "{}"))
 
 
-def title_for(model, snippet: str, seed: int = 0, temperature: float = 0.6,
-              context: str = "", avoid=None, strong: bool = False) -> str:
-    """Punchy title for an action clip. Uses qwen if there's enough speech context,
-    else falls back to a generic hype title."""
+VAGUE = ("crazy", "wild moment", "hot take", "insane moment", "epic moment", "you suck")
+EXAMPLE_ECHO = ("resume is terrible", "single income household", "barely surviving")  # HOOK_RULE examples
+STOP = set("this that with from they them their have has had what when your just like about into than then "
+           "been were will would could should over only very much more most some host guest".split())
+
+
+def score_title(title, text, avoid=()):
+    """Code check of a candidate hook title against HOOK_RULE; higher is better. Pure, unit-tested."""
+    words = str(title or "").split()
+    if not words:
+        return -99.0
+    n, low, tx = len(words), _norm_title(title), " " + _norm_title(text) + " "
+    s = 0.0 if 3 <= n <= 7 else -1.5 * (3 - n if n < 3 else n - 7)
+    caps = [w for w in (re.sub(r"[^A-Za-z]", "", x) for x in words) if len(w) >= 3 and w.isupper()]
+    s += 1.0 if len(caps) == 1 else (-1.5 if len(caps) > 2 else 0.0)
+    s -= 3.0 * sum(v in low for v in VAGUE + EXAMPLE_ECHO)
+    for w in low.split():  # facts must come from the clip: numbers exactly, words by stem
+        if w.isdigit():
+            s -= 0 if f" {w}" in tx else 3.0
+        elif len(w) >= 4 and w not in STOP and w[:5] not in tx:
+            s -= 1.0
+    if has_profanity(title):
+        s -= 10.0
+    if is_dupe_title(title, avoid or ()):
+        s -= 5.0
+    return s
+
+
+def title_for(model, snippet: str, seed: int = 0, temperature: float = 0.7,
+              context: str = "", avoid=None, strong: bool = False, extra=()) -> str:
+    """Hook title: the LLM writes what happens + 5 candidates, code picks the best (score_title).
+    `extra` = a title already proposed (e.g. by the batch pick), used only if the LLM fails."""
     snippet = (snippet or "").strip()
+    extra = [t for t in extra if t and str(t).strip() and str(t).strip().lower() != "clip"]
     if len(snippet.split()) < 5:
-        return HYPE_TITLES[seed % len(HYPE_TITLES)]
+        return extra[0] if extra else HYPE_TITLES[seed % len(HYPE_TITLES)]
     prompt = (
-        "Give ONE title (no quotes) for this clip moment." + HOOK_RULE + NO_SWEAR + ' Return JSON {"title":"..."} only.' + _ctx_block(context)
-        + _avoid_block(avoid, strong) + "\n\n" + snippet[:600]
+        'First write "what": ONE plain sentence on what actually happens in this clip. Then write 5'
+        ' different "titles" for it, each a different angle.' + HOOK_RULE + NO_SWEAR
+        + ' Return JSON only: {"what":"...","titles":["...","...","...","...","..."]}' + _ctx_block(context)
+        + _avoid_block(avoid, strong) + "\n\nTranscript:\n" + snippet[:900]
     )
+    cands = []  # the old batch title only stands in when the LLM gives nothing (it is the weak one)
     try:
-        t = str(_llm_json(prompt, model, temperature).get("title", "")).strip()
-        return t[:80] or HYPE_TITLES[seed % len(HYPE_TITLES)]
+        raw = _llm_json(prompt, model, temperature)
+        cands += [str(t).strip().strip('"')[:80] for t in (raw.get("titles") or []) + [raw.get("title")] if t]
     except Exception:  # noqa: BLE001
-        return HYPE_TITLES[seed % len(HYPE_TITLES)]
+        pass
+    if not cands:
+        return extra[0] if extra else HYPE_TITLES[seed % len(HYPE_TITLES)]
+    return max(cands, key=lambda t: score_title(t, snippet, avoid))  # max keeps the first on ties
+
+
+def polish_titles(clips, model, context="", snippet_for=None, existing=()):
+    """Re-title each clip with title_for (best of 5; current title kept if the LLM fails). Mutates clips."""
+    seen = list(existing or [])
+    for i, c in enumerate(clips):
+        text = snippet_for(c) if snippet_for else c.get("_snippet", "")
+        c["title"] = title_for(model, text, seed=i, context=context, avoid=seen, extra=[c.get("title")])
+        seen.append(c["title"])
+    return clips
 
 
 def judge_clip(model, snippet: str, temperature: float = 0.3, context: str = ""):
@@ -490,6 +535,7 @@ def pick_clips(
         kept.append(c)
         if len(kept) >= n:
             break
-    dedupe_titles(kept, model, avoid_titles or (), context,
-                  snippet_for=lambda c: " ".join(w["word"] for w in words if c["start"] <= w["start"] < c["end"]))
+    snip = lambda c: " ".join(w["word"] for w in words if c["start"] <= w["start"] < c["end"])  # noqa: E731
+    polish_titles(kept, model, context, snip, avoid_titles or ())
+    dedupe_titles(kept, model, avoid_titles or (), context, snippet_for=snip)
     return kept
