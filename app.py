@@ -17,6 +17,15 @@ import urllib.request
 # make sure clipper/ and web/ are importable when launched by path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+# pythonw (the desktop shortcut) has no console: stdout/stderr are None and uvicorn's
+# logger crashes on sys.stdout.isatty(), so the server never starts. Log to a file instead.
+if sys.stdout is None or sys.stderr is None:
+    _log_dir = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Clipper")
+    os.makedirs(_log_dir, exist_ok=True)
+    _log = open(os.path.join(_log_dir, "app.log"), "w", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stdout or _log
+    sys.stderr = sys.stderr or _log
+
 
 def _free_port(preferred=8801):
     for port in range(preferred, preferred + 40):
