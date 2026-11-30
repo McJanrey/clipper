@@ -812,11 +812,14 @@ def clip_source(job_id: str, fname: str, pad: float = 20.0):
     kf = outdir / (name + ".key")
     if not (out.is_file() and kf.is_file() and kf.read_text() == key):
         tmp = outdir / ("tmp_" + name)
-        r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{p0:.3f}", "-t", f"{dur + 2 * pad:.3f}", "-i", src,
-                            "-vf", "scale=-2:480", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-g", "15",
-                            "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(tmp)],
-                           capture_output=True, text=True, creationflags=NO_WINDOW)
-        if r.returncode != 0:
+        try:
+            ok = subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{p0:.3f}", "-t", f"{dur + 2 * pad:.3f}", "-i", src,
+                                 "-vf", "scale=-2:480", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-g", "15",
+                                 "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(tmp)],
+                                capture_output=True, text=True, creationflags=NO_WINDOW).returncode == 0
+        except OSError:  # ffmpeg missing
+            ok = False
+        if not ok:
             return {"available": False, "note": "The source footage could not be read."}
         os.replace(tmp, out)
         kf.write_text(key)
