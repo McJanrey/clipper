@@ -40,9 +40,20 @@ if os.name == "nt":
     _NO_WINDOW = 0x08000000
     _popen_init = _sp.Popen.__init__
 
+    # pythonw.exe children (yt-dlp, clip.py, streamlink) have NO console, so the ffmpeg they start gets a
+    # new visible one. python.exe + CREATE_NO_WINDOW gives them a hidden console their children share.
+    _pyw = sys.executable if sys.executable.lower().endswith("pythonw.exe") else None
+    _py = _pyw[:-len("pythonw.exe")] + "python.exe" if _pyw else None
+
     def _hidden_popen(self, *a, **kw):
         if not kw.get("creationflags"):
             kw["creationflags"] = _NO_WINDOW
+        args = a[0] if a else kw.get("args")
+        if _py and isinstance(args, list) and args and args[0] == _pyw and os.path.isfile(_py):
+            args = [_py] + args[1:]
+            a = (args,) + a[1:] if a else a
+            if "args" in kw:
+                kw["args"] = args
         _popen_init(self, *a, **kw)
 
     _sp.Popen.__init__ = _hidden_popen
