@@ -147,10 +147,12 @@ export async function render(page) {
   }
 
   // ---- tracker ----
+  let sched = [];
   let trData = { rows: [], stats: { per_source: {} } }, sort = "clip", cal = null;
   async function loadTracker() {
     clear(tracker).append(h("div", { class: "skel", style: { height: "160px", borderRadius: "12px" } }));
     try { trData = await api("/api/tracker"); } catch (e) { clear(tracker).append(errorState(e.message, loadTracker)); return; }
+    try { sched = await api("/api/youtube/scheduled"); } catch { sched = []; }
     try { cal = await api("/api/calibration"); } catch { cal = null; /* report is optional */ }
     drawTracker();
   }
@@ -170,6 +172,14 @@ export async function render(page) {
         cal.post_times.slots.length ? h("div", { class: "table-wrap" }, h("table", null,
           h("thead", null, h("tr", null, th("Slot"), th("Shorts", true), th("Median views", true))),
           h("tbody", null, cal.post_times.slots.map((s) => h("tr", null, td(s.slot), td(s.posts, true), td(v(s.median_views), true)))))) : null) : null);
+  }
+  function scheduledList() {
+    if (!sched.length) return null;
+    return h("div", { class: "stack", style: { gap: "6px" } }, h("h3", null, "Scheduled"),
+      sched.map((i) => h("div", { class: "row wrap", style: { gap: "8px" } },
+        h("a", { href: i.url, target: "_blank", rel: "noopener", style: { overflowWrap: "anywhere" } }, i.title || i.video_id),
+        h("span", { class: "chip" }, i.label),
+        i.publish_at_kept === false ? h("span", { class: "chip neg", title: "YouTube kept this video private; publish it from YouTube Studio." }, "Not scheduled by YouTube") : null)));
   }
   function drawTracker() {
     const per = trData.stats.per_source, rows = trData.rows.slice();
@@ -194,6 +204,7 @@ export async function render(page) {
       h("div", { class: "section-title" }, h("span", null, "Growth tracker"),
         h("label", { class: "row muted" }, "Sort", h("select", { class: "select sm", style: { width: "160px" }, onchange: (e) => { sort = e.target.value; drawTracker(); } }, h("option", { value: "clip" }, "By clip"), h("option", { value: "views", selected: sort === "views" }, "Best performers")))),
       ytRow(),
+      scheduledList(),
       h("p", { class: "muted" }, "Log each Short you post. Rows are stored in clips/sources/tracker.csv."),
       Object.keys(per).length ? h("div", { class: "stat-grid" }, Object.entries(per).map(([k, s]) => stat(k, s))) : null,
       calibrationPanel(),

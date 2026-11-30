@@ -1,4 +1,4 @@
-import { h, api, icon, clear, toast, copyText, fmtDate, fmtDur, fmtEta, thumbEl, skeletons, emptyState, errorState, confirmDialog, promptDialog, menu, clipUrl, fmtTime } from "./core.js";
+import { h, api, icon, clear, toast, copyText, fmtDate, fmtDur, fmtEta, thumbEl, skeletons, emptyState, errorState, confirmDialog, promptDialog, menu, modal, clipUrl, fmtTime } from "./core.js";
 import { deleteProject } from "./projects.js";
 
 // A clip and its re-rendered versions are separate entries linked by `parent` (base name).
@@ -18,9 +18,46 @@ export function clipFamilies(clips) {
 export async function ytText(pid, c) {
   if (c.yt_title) return { title: c.yt_title, description: c.yt_description || "" };
   const ex = await api(`/api/clips/${encodeURIComponent(pid)}/${encodeURIComponent(c.file)}/export`);
-  const txt = await (await fetch(ex.youtube_txt)).text();
+  const txt = (await (await fetch(ex.youtube_txt)).text()).replace(/\r\n/g, "\n"); // Windows writes CRLF
   const m = /^TITLE\n([\s\S]*?)\n\nDESCRIPTION\n([\s\S]*)$/.exec(txt.trim());
   return m ? { title: m[1].trim(), description: m[2].trim() } : { title: c.title || "", description: txt.trim() };
+}
+
+// Upload as a private Short that YouTube publishes at the chosen US Eastern time.
+async function scheduleDialog(pid, c) {
+  let st = {}, slot = {}, text = { title: c.title || "", description: "" };
+  try { [st, slot, text] = await Promise.all([api("/api/youtube/status"), api(`/api/youtube/next-slot?pid=${encodeURIComponent(pid)}`), ytText(pid, c)]); }
+  catch (e) { toast(e.message, "error"); return; }
+  const block = !st.connected ? "Connect YouTube on the Sources page first." : !st.can_upload ? "Reconnect YouTube to allow scheduling." : slot.blocked;
+  const count = (el, max) => h("small", { class: "num" }, `${el.value.length}/${max}`);
+  const title = h("input", { class: "input", value: text.title, maxlength: 100, "aria-label": "YouTube title" });
+  const desc = h("textarea", { class: "textarea", rows: 5, maxlength: 5000, "aria-label": "YouTube description" }, text.description);
+  const when = h("input", { class: "input", type: "datetime-local", value: slot.et, "aria-label": "Publish time, Eastern time" });
+  const tc = count(title, 100), dc = count(desc, 5000), msg = h("p", { class: "hint", role: "status" });
+  title.addEventListener("input", () => { tc.textContent = `${title.value.length}/100`; });
+  desc.addEventListener("input", () => { dc.textContent = `${desc.value.length}/5000`; });
+  const go = h("button", { class: "btn primary", disabled: !!block, onclick: async () => {
+    go.disabled = true; msg.textContent = "Uploading 0%";
+    try {
+      const { job } = await api("/api/youtube/schedule", { method: "POST", body: { pid, file: c.file, title: title.value, description: desc.value, publish_at: when.value } });
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 1000));
+        const j = await api(`/api/youtube/schedule/${job}`);
+        if (j.status === "running") { msg.textContent = `Uploading ${j.pct}%`; continue; }
+        if (j.status === "error") throw new Error(j.error);
+        close();
+        toast(j.result.warning || `Scheduled for ${j.result.label}`, j.result.warning ? "error" : "ok");
+        return;
+      }
+    } catch (e) { msg.textContent = ""; go.disabled = !!block; toast(e.message, "error"); }
+  } }, "Schedule Short");
+  const { close } = modal(h("div", { class: "dlg" }, h("h2", null, "Schedule on YouTube"),
+    block ? h("p", { class: "hint", role: "alert", style: { color: "#ff8a8e" } }, block) : null,
+    h("label", { class: "field" }, h("span", null, "Title"), title, tc),
+    h("label", { class: "field" }, h("span", null, "Description"), desc, dc),
+    h("label", { class: "field" }, h("span", null, "Eastern time (ET)"), when, h("small", null, slot.learned ? `Suggested from your best slot: ${slot.label}` : `Suggested: ${slot.label}`)),
+    h("p", { class: "hint" }, "Uploads now as private. YouTube makes it public at this time."), msg,
+    h("div", { class: "foot" }, h("button", { class: "btn", onclick: () => close() }, "Cancel"), go)), { label: "Schedule on YouTube" });
 }
 
 const BARS = [["hook", "Hook"], ["flow", "Flow"], ["value", "Value"], ["trend", "Trend"]];
@@ -75,6 +112,7 @@ export function clipCard(pid, fam, onChange) {
     const get = async (k, what) => { try { const t = await ytText(pid, c); await copyText(t[k], what); } catch (e) { toast(e.message, "error"); } };
     menu(cp, [{ label: "Copy title", icon: "type", onClick: () => get("title", "Title") }, { label: "Copy description", icon: "file", onClick: () => get("description", "Description") }]);
   } }, icon("copy"));
+  const sch = h("button", { class: "btn icon-btn sm", "aria-label": "Schedule on YouTube", title: "Schedule on YouTube", onclick: () => scheduleDialog(pid, c) }, icon("calendar"));
   const del = h("button", { class: "btn icon-btn sm danger", "aria-label": "Delete clip", title: "Delete", onclick: async () => {
     const ok = await confirmDialog({ title: "Delete this clip?", body: `"${c.title}"${fam.list.length > 1 ? ` (version ${c.version || 1})` : ""} will be removed. Other versions stay. This cannot be undone.`, confirm: "Delete clip", danger: true });
     if (!ok) return;
@@ -86,7 +124,7 @@ export function clipCard(pid, fam, onChange) {
 
   return h("article", { class: "clip" }, media, h("div", { class: "body" }, h("h3", { title: c.title }, c.title || "Clip"), about, why, bars,
     h("div", { class: "faint num", style: { fontSize: "12px" } }, `${fmtTime(c.start)} to ${fmtTime(c.end)} in source`),
-    h("div", { class: "acts" }, h("a", { class: "btn sm", href: `#/clip/${encodeURIComponent(pid)}/${encodeURIComponent(c.file)}` }, icon("pencil"), "Edit"), dl, cp, del)));
+    h("div", { class: "acts" }, h("a", { class: "btn sm", href: `#/clip/${encodeURIComponent(pid)}/${encodeURIComponent(c.file)}` }, icon("pencil"), "Edit"), dl, cp, sch, del)));
 }
 
 const STEPS = ["Download", "Transcribe", "Find moments", "Render"];

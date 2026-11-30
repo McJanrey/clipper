@@ -18,7 +18,7 @@ import secrets
 import threading
 import time
 import webbrowser
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -26,8 +26,9 @@ import httpx
 
 from . import sources as SRC
 
+UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
 SCOPES = ["https://www.googleapis.com/auth/youtube.readonly",
-          "https://www.googleapis.com/auth/yt-analytics.readonly"]
+          "https://www.googleapis.com/auth/yt-analytics.readonly", UPLOAD_SCOPE]
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 YT = "https://www.googleapis.com/youtube/v3"
@@ -122,18 +123,22 @@ def _get(url, params, api):
         r = c.get(url, params=params, headers={"Authorization": f"Bearer {_access_token()}"})
     if r.status_code == 200:
         return _json(r)
+    raise _api_error(r, api)
+
+
+def _api_error(r, api, quota_extra=""):
     e = _json(r).get("error") or {}
     reasons = {x.get("reason") for x in (e.get("errors") or []) if isinstance(x, dict)}
     msg = e.get("message", "") if isinstance(e, dict) else str(e)
     if r.status_code == 401:
-        raise YTError("Google rejected the saved sign-in. Click Reconnect YouTube.")
+        return YTError("Google rejected the saved sign-in. Click Reconnect YouTube.")
     if reasons & {"accessNotConfigured", "SERVICE_DISABLED"} or "has not been used" in msg:
-        raise YTError(f"{api} is not enabled. Enable \"{api}\" in the Google Cloud project that owns client_secret.json, then try again.")
-    if reasons & {"quotaExceeded", "rateLimitExceeded", "dailyLimitExceeded"} or r.status_code == 429:
-        raise YTError("YouTube API quota exceeded. Try again tomorrow.")
+        return YTError(f"{api} is not enabled. Enable \"{api}\" in the Google Cloud project that owns client_secret.json, then try again.")
+    if reasons & {"quotaExceeded", "rateLimitExceeded", "dailyLimitExceeded", "uploadLimitExceeded"} or r.status_code == 429:
+        return YTError(f"YouTube API quota exceeded. {quota_extra}Try again tomorrow.")
     if r.status_code == 403 and ("insufficient" in msg.lower() or "insufficientPermissions" in reasons):
-        raise YTError("Missing YouTube permissions. Click Reconnect YouTube and tick every box.")
-    raise YTError(f"{api} error {r.status_code}: {msg or 'request failed'}")
+        return YTError("Missing YouTube permissions. Click Reconnect YouTube and tick every box.")
+    return YTError(f"{api} error {r.status_code}: {msg or 'request failed'}")
 
 
 # ---------- connect ----------
@@ -192,7 +197,7 @@ def connect(on_url=None, open_browser=True):
                             "code_verifier": verifier, "redirect_uri": redirect})
         if not j.get("refresh_token"):
             raise YTError("Google did not return a refresh token. Remove Clipper at myaccount.google.com/permissions and connect again.")
-        _save_token({"access_token": j["access_token"], "refresh_token": j["refresh_token"],
+        _save_token({"access_token": j["access_token"], "refresh_token": j["refresh_token"], "scope": j.get("scope", ""),
                      "expires_at": time.time() + int(j.get("expires_in", 3600))})
         try:
             _remember_channel(_channel())
@@ -212,6 +217,7 @@ def status():
     tok = _load_token()
     with _state_lock:
         return {"connected": bool(tok.get("refresh_token")), "channel": tok.get("channel"),
+                "can_upload": UPLOAD_SCOPE in str(tok.get("scope", "")).split(),
                 "error": _state["error"], "connecting": _state["connecting"]}
 
 
@@ -343,3 +349,174 @@ def sync(tracker_dir, clips):
     return {"channel": ch["title"], "shorts_seen": len(shorts), "matched": matched,
             "unmatched": [{"id": s["id"], "title": s["title"]} for s in shorts if s["id"] not in done],
             "conflicts": conflicts, "analytics_error": analytics_error}
+
+
+# ---------- schedule a Short (resumable upload, private + publishAt) ----------
+UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
+CHUNK = 8 * 1024 * 1024
+MIN_LEAD_MIN = 15
+UPLOAD_RETRIES = 3
+QUOTA_NOTE = "An upload costs 1,600 of the 10,000 daily units (about 6 a day). "
+LOCK_WARNING = ("YouTube kept this video private and did not keep the scheduled time. Your Google Cloud project "
+                "probably needs the YouTube API audit; until then publish it from YouTube Studio.")
+
+
+def parse_publish_at(v, now=None):
+    """UTC ISO ('...Z' / offset) or naive US Eastern 'YYYY-MM-DDTHH:MM' -> aware UTC datetime,
+    at least MIN_LEAD_MIN minutes ahead."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        t = datetime.fromisoformat(str(v).strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise YTError("Pick a valid date and time.") from None
+    t = t.astimezone(timezone.utc) if t.tzinfo else SRC.from_eastern(t).replace(tzinfo=timezone.utc)
+    if t < now + timedelta(minutes=MIN_LEAD_MIN):
+        raise YTError(f"The scheduled time must be at least {MIN_LEAD_MIN} minutes from now.")
+    return t.replace(microsecond=0)
+
+
+def _iso(t):
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def permission_error(meta, channels):
+    """Live (Twitch) clips need the channel's permission flag; anything else is allowed."""
+    if (meta or {}).get("mode") != "live":
+        return None
+    login = meta.get("uploader") or ""
+    if not (channels.get(login) or {}).get("permission"):
+        return f"Clipping permission is not confirmed for {login}. Tick it on the Live page first."
+    return None
+
+
+def _upload_chunks(c, loc, path, total, progress):
+    """PUT the file in CHUNK pieces. 308 = continue; 5xx/network error = ask the server where it stopped, up to UPLOAD_RETRIES."""
+    hdr = {"Authorization": f"Bearer {_access_token()}"}
+    pos, fails = 0, 0
+    with open(path, "rb") as f:
+        while True:
+            try:
+                if fails:
+                    r = c.put(loc, content=b"", headers={**hdr, "Content-Range": f"bytes */{total}"})
+                else:
+                    f.seek(pos)
+                    data = f.read(CHUNK)
+                    r = c.put(loc, content=data, headers={**hdr, "Content-Type": "video/mp4",
+                                                          "Content-Range": f"bytes {pos}-{pos + len(data) - 1}/{total}"})
+            except httpx.TransportError:
+                r = None
+            if r is not None and r.status_code in (200, 201):
+                progress(total)
+                return _json(r)
+            if r is not None and r.status_code == 308:
+                m = re.search(r"bytes=0-(\d+)", r.headers.get("Range", ""))
+                pos = int(m.group(1)) + 1 if m else 0
+                fails = 0
+                progress(pos)
+                continue
+            if r is not None and r.status_code < 500:
+                raise _api_error(r, "YouTube Data API v3", QUOTA_NOTE)
+            fails += 1
+            if fails > UPLOAD_RETRIES:
+                raise YTError("YouTube upload kept failing. Try again in a few minutes.")
+            time.sleep(0 if _transport else min(2 ** fails, 10))
+
+
+def schedule_short(path, title, description, publish_at_utc, tags=None, progress=None, now=None):
+    """Upload `path` as a private video that YouTube publishes at `publish_at_utc` (aware datetime or str).
+    Returns {video_id, publish_at, privacy, publish_at_kept, warning}. publish_at_kept False means YouTube
+    dropped the schedule (unaudited API project)."""
+    now = now or datetime.now(timezone.utc)
+    when = publish_at_utc if isinstance(publish_at_utc, datetime) else parse_publish_at(publish_at_utc, now)
+    if when < now + timedelta(minutes=MIN_LEAD_MIN):
+        raise YTError(f"The scheduled time must be at least {MIN_LEAD_MIN} minutes from now.")
+    if not status()["can_upload"]:
+        raise YTError("Reconnect YouTube to allow scheduling.")
+    total = os.path.getsize(path)
+    if not total:
+        raise YTError("The clip file is empty.")
+    progress = progress or (lambda pct: None)
+    meta = {"snippet": {"title": re.sub(r"[<>]", "", title or "").strip()[:100] or "Clip",
+                        "description": re.sub(r"[<>]", "", description or "")[:5000],
+                        "categoryId": "20", "tags": [re.sub(r"[<>]", "", t) for t in (tags or [])][:30]},
+            "status": {"privacyStatus": "private", "publishAt": _iso(when), "selfDeclaredMadeForKids": False}}
+    tok = _access_token()
+    with httpx.Client(timeout=120, transport=_transport) as c:
+        r = c.post(UPLOAD_URL, params={"uploadType": "resumable", "part": "snippet,status"}, json=meta,
+                   headers={"Authorization": f"Bearer {tok}", "X-Upload-Content-Length": str(total),
+                            "X-Upload-Content-Type": "video/mp4"})
+        if r.status_code != 200 or not r.headers.get("Location"):
+            raise _api_error(r, "YouTube Data API v3", QUOTA_NOTE)
+        res = _upload_chunks(c, r.headers["Location"], path, total, lambda n: progress(int(n / total * 95)))
+    vid = res.get("id")
+    if not vid:
+        raise YTError("YouTube did not return a video id. Check YouTube Studio before trying again.")
+    out = {"video_id": vid, "publish_at": _iso(when), "privacy": "private", "publish_at_kept": None, "warning": ""}
+    try:
+        st = (_get(f"{YT}/videos", {"id": vid, "part": "status"}, "YouTube Data API v3").get("items") or [{}])[0].get("status", {})
+        out["privacy"] = st.get("privacyStatus", "private")
+        out["publish_at_kept"] = bool(st.get("publishAt"))
+        if not out["publish_at_kept"]:
+            out["warning"] = LOCK_WARNING
+    except YTError as e:
+        out["warning"] = f"Uploaded, but the scheduled time could not be confirmed ({e}) Check YouTube Studio."
+    progress(100)
+    return out
+
+
+# ---------- record it ----------
+def schedule_path(d):
+    return os.path.join(d, "schedule.json")
+
+
+def load_schedule(d):
+    try:
+        with open(schedule_path(d), encoding="utf-8") as f:
+            j = json.load(f)
+        return j if isinstance(j, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def record_schedule(d, clip_file, source, title, res, now=None):
+    """Tracker row (posted_url/date/at; predicted_score kept) + schedule.json entry."""
+    when = res["publish_at"]
+    with SRC.LOCK:
+        os.makedirs(d, exist_ok=True)
+        rows = SRC.load_tracker(d)
+        row = next((r for r in rows if r["clip_file"] == clip_file), None)
+        if not row:
+            row = {k: "" for k in SRC.TRACKER_FIELDS} | {"clip_file": clip_file, "source": source or "youtube"}
+            rows.append(row)
+        row.update(posted_url=f"https://youtube.com/shorts/{res['video_id']}", posted_date=when[:10], posted_at=when)
+        SRC._write_csv(SRC.tracker_path(d), SRC.TRACKER_FIELDS, rows)
+        items = load_schedule(d)
+        items.append({"clip_file": clip_file, "video_id": res["video_id"], "title": title, "publish_at": when,
+                      "created": _iso(now or datetime.now(timezone.utc)), "publish_at_kept": res["publish_at_kept"]})
+        tmp = schedule_path(d) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(items, f, indent=2)
+        os.replace(tmp, schedule_path(d))
+
+
+def scheduled(d, now=None):
+    """Upcoming scheduled Shorts, newest first, each with an ET label and link."""
+    cut = _iso(now or datetime.now(timezone.utc))
+    out = [dict(i, label=SRC.et_label(SRC.to_eastern(i["publish_at"])), url=f"https://youtube.com/shorts/{i['video_id']}")
+           for i in load_schedule(d) if i.get("publish_at", "") > cut]
+    return sorted(out, key=lambda i: i.get("created", ""), reverse=True)
+
+
+# ---------- suggested time ----------
+def next_slot(now_utc, rows):
+    """Next occurrence of the learned best slot (else Friday 4 PM ET), at least 1 h from now.
+    Returns {publish_at (UTC ISO), et (naive ET 'YYYY-MM-DDTHH:MM' for inputs), label, learned}."""
+    best = SRC.post_times(rows).get("best_slot")
+    day, hour = (best["day"], best["hour"]) if best else (4, 16)
+    earliest = SRC.to_eastern(_iso(now_utc.astimezone(timezone.utc))) + timedelta(hours=1)
+    for n in range(8):
+        cand = (earliest + timedelta(days=n)).replace(hour=hour, minute=0, second=0, microsecond=0)
+        if cand.weekday() == day and cand >= earliest:
+            break
+    return {"publish_at": _iso(SRC.from_eastern(cand).replace(tzinfo=timezone.utc)), "et": cand.strftime("%Y-%m-%dT%H:%M"),
+            "label": SRC.et_label(cand), "learned": bool(best)}

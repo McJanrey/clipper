@@ -1203,6 +1203,85 @@ def youtube_sync():
         return _err(f"Could not reach YouTube: {e}", 502)
 
 
+# ---------------- schedule a clip on YouTube ----------------
+
+YT_JOBS: dict[str, dict] = {}
+
+
+def _schedule_gate(pid: str) -> "str | None":
+    """Reason this project's clips may not be scheduled (live channel without confirmed permission), else None."""
+    pdir = PRJ.project_dir(str(JOBS_DIR), pid)
+    try:
+        meta = json.loads((Path(pdir) / "meta.json").read_text(encoding="utf-8")) if pdir else {}
+    except (OSError, ValueError):
+        meta = {}
+    return YTS.permission_error(meta, live().wl.channels if meta.get("mode") == "live" else {})
+
+
+@app.get("/api/youtube/next-slot")
+def youtube_next_slot(pid: str = ""):
+    from datetime import datetime, timezone
+    out = YTS.next_slot(datetime.now(timezone.utc), SRC.load_tracker(SOURCES_DIR))
+    out["blocked"] = _schedule_gate(pid) if pid else None
+    return out
+
+
+@app.get("/api/youtube/scheduled")
+def youtube_scheduled():
+    return YTS.scheduled(str(SOURCES_DIR))
+
+
+def _run_schedule(jid: str, path: str, clip_file: str, source: str, title: str, desc: str, when):
+    job = YT_JOBS[jid]
+    try:
+        res = YTS.schedule_short(path, title, desc, when, progress=lambda p: job.update(pct=p))
+        YTS.record_schedule(str(SOURCES_DIR), clip_file, source, title, res)
+        res["label"] = SRC.et_label(SRC.to_eastern(res["publish_at"]))
+        job.update(status="done", pct=100, result=res)
+    except YTS.YTError as e:
+        job.update(status="error", error=str(e))
+    except (httpx.HTTPError, OSError) as e:
+        job.update(status="error", error=f"Upload failed: {e}")
+
+
+@app.post("/api/youtube/schedule")
+def youtube_schedule(body: dict):
+    pid, fname = str(body.get("pid") or ""), str(body.get("file") or "")
+    outdir = _safe_under(JOBS_DIR, pid)
+    entry = _clip_entry(outdir, fname)[0] if outdir and outdir.is_dir() else None
+    path = _safe_under(outdir, entry["file"]) if entry else None
+    if not path or not path.is_file():
+        return _err("clip not found", 404)
+    gate = _schedule_gate(pid)
+    if gate:
+        return _err(gate, 403)
+    try:
+        when = YTS.parse_publish_at(body.get("publish_at"))
+        st = YTS.status()
+        if not st["connected"]:
+            raise YTS.YTError("YouTube is not connected. Click Connect YouTube on the Sources page.")
+        if not st["can_upload"]:
+            raise YTS.YTError("Reconnect YouTube to allow scheduling.")
+    except YTS.YTError as e:
+        return _err(str(e))
+    clip_file = f"{pid}/{entry['file']}"
+    if any(j["clip_file"] == clip_file and j["status"] == "running" for j in YT_JOBS.values()):
+        return _err("This clip is already uploading.", 409)
+    title = str(body.get("title") or entry.get("title") or "")
+    jid = uuid.uuid4().hex[:8]
+    YT_JOBS[jid] = {"status": "running", "pct": 0, "clip_file": clip_file}
+    source = (PRJ.summary(str(JOBS_DIR), pid) or {}).get("source_slug", "")
+    threading.Thread(target=_run_schedule, daemon=True,
+                     args=(jid, str(path), clip_file, source, title, str(body.get("description") or ""), when)).start()
+    return {"job": jid}
+
+
+@app.get("/api/youtube/schedule/{job}")
+def youtube_schedule_job(job: str):
+    j = YT_JOBS.get(job)
+    return {k: v for k, v in j.items() if k != "clip_file"} if j else _err("job not found", 404)
+
+
 @app.middleware("http")
 async def _revalidate_static(request, call_next):
     """UI files change on every app update; make the window re-check them instead of serving stale JS."""

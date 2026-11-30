@@ -509,6 +509,23 @@ def to_eastern(utc_iso):
     return t - timedelta(hours=4 if start <= t < end else 5)
 
 
+def from_eastern(et):
+    """Naive US Eastern datetime -> naive UTC (inverse of to_eastern; a skipped spring-forward hour maps as EST)."""
+    from datetime import timedelta
+    for off in (4, 5):
+        if to_eastern((et + timedelta(hours=off)).isoformat()) == et:
+            return et + timedelta(hours=off)
+    return et + timedelta(hours=5)
+
+
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def et_label(et):
+    """Naive ET datetime -> 'Friday, Dec 4, 4:00 PM ET'."""
+    return f"{DAYS[et.weekday()]}, {MONTHS[et.month - 1]} {et.day}, {(et.hour % 12) or 12}:{et.minute:02d} {'AM' if et.hour < 12 else 'PM'} ET"
+
+
 def _hour_label(h):
     return f"{(h % 12) or 12} {'AM' if h < 12 else 'PM'}"
 
@@ -533,10 +550,12 @@ def post_times(rows):
         m = len(vs) // 2
         med = vs[m] if len(vs) % 2 else (vs[m - 1] + vs[m]) / 2
         slots.append({"slot": f"{DAYS[d]} {_hour_label(hr)} to {_hour_label((hr + POST_BLOCK_H) % 24)} ET",
-                      "posts": len(vs), "median_views": med})
+                      "posts": len(vs), "median_views": med, "day": d, "hour": hr})
     slots.sort(key=lambda s: (s["posts"] >= 2, s["median_views"]), reverse=True)
-    if len(pts) < POST_MIN_POSTED or not slots or slots[0]["posts"] < 2:
+    known = len(pts) >= POST_MIN_POSTED and bool(slots) and slots[0]["posts"] >= 2
+    if not known:
         best = f"Not enough of your own data yet ({len(pts)} of {POST_MIN_POSTED} Shorts). Start with {POST_TIME_DEFAULT}"
     else:
         best = f"Your best slot so far: {slots[0]['slot']} (median {round(slots[0]['median_views'])} views over {slots[0]['posts']} Shorts)."
-    return {"posted_with_time": len(pts), "needed": POST_MIN_POSTED, "best": best, "slots": slots[:6]}
+    return {"posted_with_time": len(pts), "needed": POST_MIN_POSTED, "best": best, "slots": slots[:6],
+            "best_slot": {"day": slots[0]["day"], "hour": slots[0]["hour"]} if known else None}
