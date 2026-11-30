@@ -70,6 +70,7 @@ Rules for each clip:
 Also grade each clip 0-100 on: hook (how strong the first 3 seconds grab), flow (pacing,
 self-contained story arc), value (insight, laugh or emotion delivered), trend (fit with
 what is currently popular on short-form). "why" is ONE short sentence on the score.
+Titles: no swear words or slurs, not even censored.
 
 """ + RUBRIC + """
 
@@ -118,6 +119,26 @@ AVOID_CAP = 30
 def _norm_title(t):
     """lowercase, no punctuation/emoji, single spaces"""
     return " ".join(re.sub(r"[^\w\s]|_", "", str(t or "").lower()).split())
+
+
+# MJ's rule: no swearing in titles, not even censored (f*ck, sh!t). Word-bounded so
+# "class", "assistant", "Dickens" are fine.
+NO_SWEAR = " No swear words or slurs in the title, not even censored."
+_SWEAR = re.compile(
+    r"\b(?:f[\W_]*[u*@#!]+[\W_]*c?[\W_]*k\w*|motherf\w*|sh[\W_]*[i*!1][\W_]*t\w*|bullshit\w*|"
+    r"bitch\w*|ass|asses|asshole\w*|jackass\w*|dumbass\w*|bastard\w*|dick|dicks|dickhead\w*|"
+    r"cunt\w*|piss\w*|damn\w*|goddamn\w*|wtf|stfu|fml|cock|cocks|pussy|pussies|slut\w*|whore\w*)\b",
+    re.I)
+
+
+def has_profanity(text):
+    return bool(_SWEAR.search(str(text or "")))
+
+
+def strip_profanity(text):
+    """Remove swear words and tidy the gaps (last resort when a re-ask still swears)."""
+    t = _SWEAR.sub("", str(text or ""))
+    return re.sub(r"\s{2,}", " ", re.sub(r"\s+([!?.,'])", r"\1", t)).strip(" -:,!?") or ""
 
 
 def is_dupe_title(title, existing, ratio=0.8):
@@ -179,6 +200,13 @@ def dedupe_titles(clips, model, existing=(), context="", snippet_for=None, title
         t = c.get("title") or ""
         if t:
             text = " ".join(x for x in (c.get("reason") or "", snippet_for(c) if snippet_for else c.get("_snippet", "")) if x)
+            if has_profanity(t):
+                try:
+                    t2 = (title_fn(model, text, seed=i, context=context, avoid=seen, strong=True) or "").strip()
+                except Exception:  # noqa: BLE001
+                    t2 = ""
+                t = t2 if t2 and not has_profanity(t2) else (strip_profanity(t2 or t) or _distinct_from(strip_profanity(text), seen) or "Clip")
+                c["title"] = t
             c["title"] = ensure_unique_title(
                 t, seen,
                 lambda: title_fn(model, text, seed=i, context=context, avoid=seen, strong=True),
@@ -317,7 +345,7 @@ def title_for(model, snippet: str, seed: int = 0, temperature: float = 0.6,
         return HYPE_TITLES[seed % len(HYPE_TITLES)]
     prompt = (
         "Give ONE punchy 3-6 word viral title (CAPS ok, no quotes) for this clip "
-        'moment. Return JSON {"title":"..."} only.' + _ctx_block(context)
+        'moment.' + NO_SWEAR + ' Return JSON {"title":"..."} only.' + _ctx_block(context)
         + _avoid_block(avoid, strong) + "\n\n" + snippet[:600]
     )
     try:
@@ -336,7 +364,7 @@ def judge_clip(model, snippet: str, temperature: float = 0.3, context: str = "")
         return None
     prompt = (
         "This moment from a stream had a spike in audio or chat. Judge it as a YouTube Short "
-        "from what is said. Be strict.\n" + RUBRIC + _ctx_block(context) + "\n"
+        "from what is said. Be strict." + NO_SWEAR + "\n" + RUBRIC + _ctx_block(context) + "\n"
         'Return JSON only: {"title":"<punchy 3-6 word hook>","reason":"<what happens, one '
         'sentence>","score":<0-100>,"hook":<0-100>,"flow":<0-100>,"value":<0-100>,'
         '"trend":<0-100>,"why":"<one-line score rationale>"}\n\nTranscript:\n' + snippet[:1200]

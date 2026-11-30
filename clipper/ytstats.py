@@ -430,6 +430,9 @@ def schedule_short(path, title, description, publish_at_utc, tags=None, progress
     when = publish_at_utc if isinstance(publish_at_utc, datetime) else parse_publish_at(publish_at_utc, now)
     if when < now + timedelta(minutes=MIN_LEAD_MIN):
         raise YTError(f"The scheduled time must be at least {MIN_LEAD_MIN} minutes from now.")
+    from .pick import has_profanity  # MJ's rule: no swearing in titles
+    if has_profanity(title):
+        raise YTError("The title has a swear word. Remove it and schedule again.")
     if not status()["can_upload"]:
         raise YTError("Reconnect YouTube to allow scheduling.")
     total = os.path.getsize(path)
