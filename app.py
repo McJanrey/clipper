@@ -26,6 +26,27 @@ if sys.stdout is None or sys.stderr is None:
     sys.stdout = sys.stdout or _log
     sys.stderr = sys.stderr or _log
 
+if os.name == "nt":
+    import subprocess as _sp
+
+    # Chocolatey's ffmpeg.exe in chocolatey\bin is a launcher that opens the real ffmpeg in its own
+    # console window (it popped up and stole focus on every render/recording). Put the real binary first.
+    _real_ff = os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "chocolatey", "lib", "ffmpeg", "tools", "ffmpeg", "bin")
+    if os.path.isfile(os.path.join(_real_ff, "ffmpeg.exe")):
+        os.environ["PATH"] = _real_ff + os.pathsep + os.environ.get("PATH", "")
+
+    # Every child process (ffmpeg, yt-dlp, clip.py, streamlink) starts without a visible console;
+    # their own children inherit that hidden console. Callers that pass creationflags keep theirs.
+    _NO_WINDOW = 0x08000000
+    _popen_init = _sp.Popen.__init__
+
+    def _hidden_popen(self, *a, **kw):
+        if not kw.get("creationflags"):
+            kw["creationflags"] = _NO_WINDOW
+        _popen_init(self, *a, **kw)
+
+    _sp.Popen.__init__ = _hidden_popen
+
 
 def _free_port(preferred=8801):
     for port in range(preferred, preferred + 40):

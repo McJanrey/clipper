@@ -78,7 +78,8 @@ export function clipCard(pid, fam, onChange) {
   // Hover previews muted; a click plays with sound (a click is the user gesture browsers need for audio).
   const playBtn = h("button", { class: "play", "aria-label": `Play ${c.title} with sound`, onclick: (e) => {
     e.stopPropagation();
-    if (vid && !vid.muted) return stop();
+    if (vid && !vid.muted && !hoverPlay) return stop();
+    hoverPlay = false;   // a click means "keep playing with sound" even after the mouse leaves
     go(true);
   } }, icon("play"));
   function go(sound = false) {
@@ -93,8 +94,16 @@ export function clipCard(pid, fam, onChange) {
     playBtn.setAttribute("aria-label", sound ? `Stop ${c.title}` : `Play ${c.title} with sound`);
   }
   function stop() { if (vid) { vid.pause(); vid.remove(); vid = null; playBtn.replaceChildren(icon("play")); playBtn.setAttribute("aria-label", `Play ${c.title} with sound`); } }
-  // Leaving the card only ends a muted hover preview; a clip playing with sound keeps going.
-  media.addEventListener("mouseenter", () => go(false)); media.addEventListener("mouseleave", () => { if (vid && vid.muted) stop(); });
+  // Hover plays with sound once the user has clicked anywhere in the app (browsers block audio
+  // before that); before the first click it previews muted. Leaving the card stops a hover preview.
+  let hoverPlay = false;
+  media.addEventListener("mouseenter", () => {
+    if (vid) return;
+    hoverPlay = true;
+    go(!!(navigator.userActivation && navigator.userActivation.hasBeenActive));
+    vid && vid.play().catch(() => { if (vid) { vid.muted = true; vid.play().catch(() => {}); } });
+  });
+  media.addEventListener("mouseleave", () => { if (vid && (hoverPlay || vid.muted)) stop(); hoverPlay = false; });
   media.append(playBtn);
   const s = c.score || 0;
   if (s > 0) media.append(h("span", { class: `score num ${s >= 85 ? "hi" : ""}`, title: c.score_reason || "" }, String(s), h("small", null, "/100")));
