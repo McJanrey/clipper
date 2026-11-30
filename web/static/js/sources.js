@@ -111,6 +111,41 @@ export async function render(page) {
     name.focus();
   }
 
+  // ---- YouTube stats ----
+  let yt = { connected: false, channel: null, error: null }, ytPoll = null, ytBusy = false;
+  async function ytStatus() {
+    try { yt = await api("/api/youtube/status"); } catch { /* keep last */ }
+    if (yt.connected || yt.error || !yt.connecting) { clearInterval(ytPoll); ytPoll = null; }
+    if (!destroyed && tracker.querySelector(".ytrow")) tracker.querySelector(".ytrow").replaceWith(ytRow());
+  }
+  async function ytConnect() {
+    try {
+      const d = await api("/api/youtube/connect", { method: "POST" });
+      window.open(d.auth_url, "_blank", "noopener");
+      toast("Finish signing in to Google in your browser");
+      clearInterval(ytPoll);
+      const until = Date.now() + 300000;
+      ytPoll = setInterval(() => { if (Date.now() > until || destroyed) { clearInterval(ytPoll); ytPoll = null; } else ytStatus(); }, 3000);
+    } catch (e) { toast(e.message, "error"); }
+  }
+  async function ytSync() {
+    ytBusy = true; tracker.querySelector(".ytrow").replaceWith(ytRow());
+    try {
+      const r = await api("/api/youtube/sync", { method: "POST" });
+      const n = r.matched.length, un = r.unmatched.map((u) => u.title);
+      toast(`Updated ${n} ${n === 1 ? "Short" : "Shorts"}` + (un.length ? `. No clip match: ${un.slice(0, 3).join("; ")}${un.length > 3 ? ` and ${un.length - 3} more` : ""}` : "") +
+        (r.conflicts.length ? `. ${r.conflicts.length} skipped (different link already set)` : "") + (r.analytics_error ? `. Subs not updated: ${r.analytics_error}` : ""), r.analytics_error ? "error" : undefined);
+      ytBusy = false; ytStatus(); loadTracker();
+    } catch (e) { ytBusy = false; toast(e.message, "error"); ytStatus(); }
+  }
+  function ytRow() {
+    return h("div", { class: "row wrap ytrow", style: { gap: "8px" } },
+      h("span", { class: "chip" }, h("i", { class: `status-dot ${yt.connected ? "pos" : ""}` }), yt.connected ? `${yt.channel || "YouTube"} connected` : "Not connected"),
+      yt.error ? h("span", { class: "hint", style: { color: "#ff8a8e" }, role: "alert" }, yt.error) : null,
+      h("button", { class: "btn sm", onclick: ytConnect }, yt.connected ? "Reconnect YouTube" : "Connect YouTube"),
+      yt.connected ? h("button", { class: "btn sm primary", "aria-busy": ytBusy ? "true" : null, disabled: ytBusy, onclick: ytSync }, "Sync stats") : null);
+  }
+
   // ---- tracker ----
   let trData = { rows: [], stats: { per_source: {} } }, sort = "clip";
   async function loadTracker() {
@@ -140,12 +175,13 @@ export async function render(page) {
     clear(tracker).append(h("section", { class: "stack" },
       h("div", { class: "section-title" }, h("span", null, "Growth tracker"),
         h("label", { class: "row muted" }, "Sort", h("select", { class: "select sm", style: { width: "160px" }, onchange: (e) => { sort = e.target.value; drawTracker(); } }, h("option", { value: "clip" }, "By clip"), h("option", { value: "views", selected: sort === "views" }, "Best performers")))),
+      ytRow(),
       h("p", { class: "muted" }, "Log each Short you post. Rows are stored in clips/sources/tracker.csv."),
       Object.keys(per).length ? h("div", { class: "stat-grid" }, Object.entries(per).map(([k, s]) => stat(k, s))) : null,
       rows.length ? h("div", { class: "table-wrap" }, h("table", null, h("thead", null, h("tr", null, ["Clip", "Source", "Posted URL", "Date", "Views", "Likes", "Subs gained", ""].map((t) => h("th", null, t)))), body))
         : emptyState({ ic: "chart", title: "No tracked clips yet", text: "Clips from a run show up here once a source has produced them." })));
   }
 
-  await loadList(); watchBatch(); loadTracker();
-  return { destroy() { destroyed = true; clearInterval(poll); } };
+  await ytStatus(); await loadList(); watchBatch(); loadTracker();
+  return { destroy() { destroyed = true; clearInterval(poll); clearInterval(ytPoll); } };
 }

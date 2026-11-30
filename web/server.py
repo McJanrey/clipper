@@ -6,6 +6,7 @@ Spawns clip.py per job, streams progress over SSE, serves the clip gallery.
 import asyncio
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -19,6 +20,7 @@ import webbrowser
 # allow `import clipper` when run as `python web/server.py`
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import httpx
 from fastapi import FastAPI
 from fastapi.responses import (
     FileResponse, JSONResponse, PlainTextResponse, StreamingResponse,
@@ -35,6 +37,7 @@ from clipper import layout as LAY
 from clipper import projects as PRJ
 from clipper import twitch as TW
 from clipper import livewatch as LW
+from clipper import ytstats as YTS
 from clipper.captions import TEMPLATE_NAMES, CAPTION_PRESETS
 
 ROOT = Path(__file__).resolve().parent
@@ -1140,6 +1143,50 @@ def index():
     return FileResponse(str(STATIC / "index.html"))
 
 
+# ---------------- YouTube stats (own channel, read-only) ----------------
+
+def _all_clips():
+    """Every produced clip as {clip_file, title, source}; title = yt_title if set."""
+    out = []
+    for meta in JOBS_DIR.glob("*/meta.json"):
+        pid = meta.parent.name
+        if not PRJ.valid_id(pid):
+            continue
+        slug = PRJ.summary(str(JOBS_DIR), pid) or {}
+        for c in PRJ.load_clips(str(meta.parent)):
+            t = c.get("yt_title") or c.get("title")
+            if c.get("file") and t:
+                out.append({"clip_file": f"{pid}/{c['file']}", "title": t, "source": slug.get("source_slug", "")})
+    return out
+
+
+@app.get("/api/youtube/status")
+def youtube_status():
+    return YTS.status()
+
+
+@app.post("/api/youtube/connect")
+def youtube_connect():
+    if YTS.status()["connecting"]:
+        return _err("Sign-in already in progress. Finish it in your browser.", 409)
+    q: "queue.Queue" = queue.Queue()
+    threading.Thread(target=lambda: YTS.connect(on_url=q.put), daemon=True).start()
+    try:
+        return {"auth_url": q.get(timeout=10)}
+    except queue.Empty:
+        return _err(YTS.status()["error"] or "Could not start sign-in", 400)
+
+
+@app.post("/api/youtube/sync")
+def youtube_sync():
+    try:
+        return YTS.sync(str(SOURCES_DIR), _all_clips())
+    except YTS.YTError as e:
+        return _err(str(e))
+    except httpx.HTTPError as e:
+        return _err(f"Could not reach YouTube: {e}", 502)
+
+
 @app.middleware("http")
 async def _revalidate_static(request, call_next):
     """UI files change on every app update; make the window re-check them instead of serving stale JS."""
@@ -1162,3 +1209,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
