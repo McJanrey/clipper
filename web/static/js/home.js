@@ -16,7 +16,7 @@ export async function render(page) {
 
   // ---- source box ----
   const input = h("input", { class: "input", placeholder: "Paste a video link or a file path", "aria-label": "Video link or file path", autocomplete: "off", spellcheck: "false" });
-  const startBtn = h("button", { class: "btn primary lg", disabled: true }, icon("scissors"), "Start clipping");
+  const startBtn = h("button", { class: "btn primary lg", disabled: true }, icon("scissors"), "Get clips");
   const pickBtn = h("button", { class: "btn lg hidden", onclick: pick }, icon("upload"), "Choose file");
   const previewHost = h("div");
   const drop = h("div", { class: "drop", "aria-label": "Video source" },

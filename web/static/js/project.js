@@ -38,20 +38,29 @@ export function clipCard(pid, fam, onChange) {
   poster.addEventListener("error", () => { poster.style.opacity = "0"; });
   media.append(poster);
   let vid = null;
-  const playBtn = h("button", { class: "play", "aria-label": `Play preview of ${c.title}`, onclick: (e) => { e.stopPropagation(); vid ? stop() : go(); } }, icon("play"));
-  function go() {
-    if (vid) return;
-    vid = h("video", { src: clipUrl(pid, c.file), muted: true, loop: true, playsinline: true, preload: "auto" });
-    vid.muted = true;
-    media.insertBefore(vid, playBtn);
+  // Hover previews muted; a click plays with sound (a click is the user gesture browsers need for audio).
+  const playBtn = h("button", { class: "play", "aria-label": `Play ${c.title} with sound`, onclick: (e) => {
+    e.stopPropagation();
+    if (vid && !vid.muted) return stop();
+    go(true);
+  } }, icon("play"));
+  function go(sound = false) {
+    if (!vid) {
+      vid = h("video", { src: clipUrl(pid, c.file), loop: true, playsinline: true, preload: "auto" });
+      media.insertBefore(vid, playBtn);
+    }
+    vid.muted = !sound;
+    if (sound) vid.currentTime = 0;
     vid.play().catch(() => {});
     playBtn.replaceChildren(icon("pause"));
+    playBtn.setAttribute("aria-label", sound ? `Stop ${c.title}` : `Play ${c.title} with sound`);
   }
-  function stop() { if (vid) { vid.pause(); vid.remove(); vid = null; playBtn.replaceChildren(icon("play")); } }
-  media.addEventListener("mouseenter", go); media.addEventListener("mouseleave", stop);
+  function stop() { if (vid) { vid.pause(); vid.remove(); vid = null; playBtn.replaceChildren(icon("play")); playBtn.setAttribute("aria-label", `Play ${c.title} with sound`); } }
+  // Leaving the card only ends a muted hover preview; a clip playing with sound keeps going.
+  media.addEventListener("mouseenter", () => go(false)); media.addEventListener("mouseleave", () => { if (vid && vid.muted) stop(); });
   media.append(playBtn);
   const s = c.score || 0;
-  if (s > 0) media.append(h("span", { class: `score num ${s >= 85 ? "hi" : ""}`, title: c.score_reason || "" }, String(s)));
+  if (s > 0) media.append(h("span", { class: `score num ${s >= 85 ? "hi" : ""}`, title: c.score_reason || "" }, String(s), h("small", null, "/100")));
   if (fam.list.length > 1) media.append(h("span", { class: "chip ver mono" }, `v${c.version || 1}`));
   if (c.duration) media.append(h("span", { class: "dur" }, fmtDur(c.duration)));
 
@@ -72,7 +81,10 @@ export function clipCard(pid, fam, onChange) {
     try { await api(`/api/clips/${encodeURIComponent(pid)}/${encodeURIComponent(c.file)}`, { method: "DELETE" }); toast("Clip deleted"); onChange && onChange(); } catch (e) { toast(e.message, "error"); }
   } }, icon("trash"));
 
-  return h("article", { class: "clip" }, media, h("div", { class: "body" }, h("h3", { title: c.title }, c.title || "Clip"), bars,
+  const about = c.reason && c.reason !== "interval" && !c.reason.startsWith("edited") ? h("p", { class: "about" }, c.reason) : null;
+  const why = c.score_reason && c.score_reason !== c.reason && s > 0 ? h("p", { class: "why" }, h("b", null, `Why ${s}: `), c.score_reason) : null;
+
+  return h("article", { class: "clip" }, media, h("div", { class: "body" }, h("h3", { title: c.title }, c.title || "Clip"), about, why, bars,
     h("div", { class: "faint num", style: { fontSize: "12px" } }, `${fmtTime(c.start)} to ${fmtTime(c.end)} in source`),
     h("div", { class: "acts" }, h("a", { class: "btn sm", href: `#/clip/${encodeURIComponent(pid)}/${encodeURIComponent(c.file)}` }, icon("pencil"), "Edit"), dl, cp, del)));
 }

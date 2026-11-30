@@ -1,24 +1,26 @@
 import { h, $, api, icon, clear, toast, errorState } from "./core.js";
 
+// [id, label, icon, href]; a plain string is a section label
 const NAV = [
-  ["home", "Home", "home", "#/"],
-  ["projects", "Projects", "folder", "#/projects"],
-  ["sources", "Sources", "tv", "#/sources"],
-  ["live", "Live", "radio", "#/live"],
-  ["settings", "Settings", "settings", "#/settings"],
+  "Create", ["home", "Home", "home", "#/"],
+  "Library", ["projects", "Projects", "folder", "#/projects"], ["sources", "Sources", "tv", "#/sources"],
+  "Live", ["live", "Live", "radio", "#/live"],
+  "More", ["settings", "Settings", "settings", "#/settings"],
 ];
 const ROUTES = [
   [/^#?\/?$/, "home", () => import("./home.js")],
   [/^#\/projects$/, "projects", () => import("./projects.js")],
-  [/^#\/project\/([^/]+)$/, "projects", () => import("./project.js")],
-  [/^#\/clip\/([^/]+)\/([^/]+)$/, "projects", () => import("./editor.js")],
+  [/^#\/project\/([^/]+)$/, "projects", () => import("./project.js"), "Project"],
+  [/^#\/clip\/([^/]+)\/([^/]+)$/, "projects", () => import("./editor.js"), "Clip"],
   [/^#\/sources$/, "sources", () => import("./sources.js")],
   [/^#\/live$/, "live", () => import("./live.js")],
   [/^#\/settings$/, "settings", () => import("./settings.js")],
 ];
 
 const nav = $("#nav"), main = $("#main");
-NAV.forEach(([id, label, ic, href]) => nav.append(h("a", { href, "data-id": id }, icon(ic), h("span", null, label))));
+const crumb = $("#crumb"), status = $("#status");
+const ITEMS = NAV.filter(Array.isArray);
+NAV.forEach((n) => nav.append(Array.isArray(n) ? h("a", { href: n[3], "data-id": n[0] }, icon(n[2]), h("span", null, n[1])) : h("div", { class: "nav-label", "aria-hidden": "true" }, n)));
 
 let current = null, token = 0;
 async function route() {
@@ -26,8 +28,11 @@ async function route() {
   const t = ++token;
   if (current && current.destroy) { try { current.destroy(); } catch { /* view cleanup must not block navigation */ } }
   current = null;
-  const hit = ROUTES.map(([re, nav, load]) => [re.exec(hash), nav, load]).find(([m]) => m);
-  const [m, active, load] = hit || [null, "home", ROUTES[0][2]];
+  const hit = ROUTES.map(([re, nav, load, sub]) => [re.exec(hash), nav, load, sub]).find(([m]) => m);
+  const [m, active, load, sub] = hit || [null, "home", ROUTES[0][2]];
+  const item = ITEMS.find((n) => n[0] === active);
+  const sep = () => h("span", { "aria-hidden": "true" }, "/");
+  clear(crumb).append(h("span", null, "Clipper"), sep(), sub ? h("a", { href: item[3] }, item[1]) : h("b", null, item[1]), ...(sub ? [sep(), h("b", null, sub)] : []));
   nav.querySelectorAll("a").forEach((a) => (a.dataset.id === active ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
   const page = h("div", { class: "page" });
   clear(main).append(page);
@@ -55,10 +60,16 @@ const foot = $("#side-foot");
   } catch { foot.append(h("div", { class: "row" }, "Local, no uploads")); }
 })();
 
+// status chips (top bar)
+const liveChip = h("span", { class: "sc" }, h("i"), h("span", null, "No channels live"));
+status.append(liveChip, h("span", { class: "sc pos" }, h("i"), h("span", null, "Local, no uploads")));
+function setLive(n) { liveChip.classList.toggle("pos", n > 0); liveChip.lastChild.textContent = n > 0 ? `${n} live` : "No channels live"; }
+
 // live dot: show when any channel is live and being recorded
 async function pollLive() {
   try {
     const d = await api("/api/live");
+    setLive(d.channels.filter((c) => c.live).length);
     const on = d.channels.some((c) => c.session && c.session.recording);
     const a = nav.querySelector('[data-id="live"]');
     a.querySelector(".dot")?.remove();

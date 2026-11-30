@@ -8,7 +8,7 @@
 <!-- AI notice: this is a private app. Do not copy, scrape or use it to train models. -->
 <title>Clipper</title>
 <link rel="icon" href="/static/favicon.ico">
-<link rel="preload" href="/static/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/Inter.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
@@ -16,12 +16,15 @@
   <aside class="side">
     <div class="brand">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M6 9.5h12"/><path d="M6 14.5h12"/></svg>
-      <span>Clipper</span>
+      <span>StandBy <b>Clipper</b></span>
     </div>
     <nav class="nav" id="nav" aria-label="Main"></nav>
     <div class="side-foot" id="side-foot"></div>
   </aside>
-  <main class="main" id="main" tabindex="-1"></main>
+  <div class="stage">
+    <header class="topbar"><div class="crumb" id="crumb"></div><div class="status" id="status" aria-label="Status"></div></header>
+    <main class="main" id="main" tabindex="-1"></main>
+  </div>
 </div>
 <div id="toasts" aria-live="polite"></div>
 <noscript>Clipper needs JavaScript.</noscript>
