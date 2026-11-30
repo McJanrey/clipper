@@ -37,7 +37,7 @@ def file_name(base, aspect, primary):
     return f"{base}.mp4" if aspect == primary else f"{base}_{L.ASPECT_TAG[aspect]}.mp4"
 
 
-def video_chain(aspect, sw, sh, reframe, path_keys, cam, game, crop_path=None):
+def video_chain(aspect, sw, sh, reframe, path_keys, cam, game, crop_path=None, comp=None):
     """Filter statements ending in label [v0] for one aspect. Pure string building."""
     ow, oh = L.ASPECTS[aspect]
     if reframe == "split" and cam and aspect != "16:9":
@@ -56,11 +56,14 @@ def video_chain(aspect, sw, sh, reframe, path_keys, cam, game, crop_path=None):
     cw, ch = L.crop_size(sw, sh, aspect)
     if cw >= sw and ch >= sh:
         return [f"[0:v]scale={ow}:{oh}:flags=lanczos[v0]"]
+    cy = None
+    if comp:  # composite source: smaller crop that fits one panel, y on the faces
+        cw, ch, cy = comp["cw"], comp["ch"], comp["y"]
     if path_keys and cw < sw and reframe in ("auto", "split"):
         x = f"'{L.lerp_expr(path_keys)}'"
     else:
         x = str((sw - cw) // 2)
-    y = str((sh - ch) // 2)
+    y = str((sh - ch) // 2 if cy is None else cy)
     return [f"[0:v]crop={cw}:{ch}:{x}:{y},scale={ow}:{oh}:flags=lanczos[v0]"]
 
 
@@ -128,17 +131,19 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
     dur = end - start
 
     # face track once (CPU), reused for every aspect
-    track, cam, reframe_used = None, cam_box and L.clamp_box(cam_box), "center"
+    track, divs, cam, reframe_used = None, [], cam_box and L.clamp_box(cam_box), "center"
     game = game_box and L.clamp_box(game_box)
     if reframe in ("auto", "split"):
         try:
             from . import reframe as RF
-            times, subj = RF.detect_track(os.path.abspath(video), start, dur)
+            times, subj, divs = RF.detect_track(os.path.abspath(video), start, dur, with_dividers=True)
             ratio = RF.face_found_ratio(subj)
             if ratio >= 0.25:
                 track = (times, subj)
                 reframe_used = reframe
                 print(f"[reframe] face found in {ratio:.0%} of samples", flush=True)
+                if divs:
+                    print(f"[reframe] composite source, dividers at x={divs}", flush=True)
                 if reframe == "split" and not cam:
                     mf = RF.median_face(subj)
                     if mf:
@@ -164,16 +169,19 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
 
     for aspect in aspects:
         ow, oh = L.ASPECTS[aspect]
-        keys = None
+        keys, comp = None, None
         if track:
             from . import reframe as RF
-            cw, _ = L.crop_size(sw, sh, aspect)
-            keys = RF.build_path(track[0], track[1], sw, cw)
+            cw, ch = L.crop_size(sw, sh, aspect)
+            if divs and cw < sw:
+                comp = RF.composite_crop(track[1], divs, sw, sh, L.ASPECTS[aspect], cw, ch)
+                cw = comp["cw"]
+            keys = RF.build_path(track[0], track[1], sw, cw, comp["panels"] if comp else None)
         ass_name = f"subs_{L.ASPECT_TAG[aspect]}.ass"
         with open(os.path.join(out_dir, ass_name), "w", encoding="utf-8") as f:
             f.write(build_ass(rw, 0.0, out_dur, title=clip.get("title") if title else None,
                               preset=caption_style, aspect=aspect, style=style, brand=brand))
-        st = video_chain(aspect, sw, sh, reframe_used, keys, cam, game, crop_path)
+        st = video_chain(aspect, sw, sh, reframe_used, keys, cam, game, crop_path, comp)
         st[-1] = st[-1].replace("[v0]", "[v1]")
         cst, vl, al = cut_chain(keep, dur, has_audio)
         st += cst
