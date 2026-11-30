@@ -1235,11 +1235,11 @@ def youtube_scheduled():
     return YTS.scheduled(str(SOURCES_DIR))
 
 
-def _run_schedule(jid: str, path: str, clip_file: str, source: str, title: str, desc: str, when):
+def _run_schedule(jid: str, path: str, clip_file: str, source: str, title: str, desc: str, when, sources_dir: str):
     job = YT_JOBS[jid]
     try:
         res = YTS.schedule_short(path, title, desc, when, progress=lambda p: job.update(pct=p))
-        YTS.record_schedule(str(SOURCES_DIR), clip_file, source, title, res)
+        YTS.record_schedule(sources_dir, clip_file, source, title, res)
         res["label"] = SRC.et_label(SRC.to_eastern(res["publish_at"]))
         job.update(status="done", pct=100, result=res)
     except YTS.YTError as e:
@@ -1276,7 +1276,9 @@ def youtube_schedule(body: dict):
     YT_JOBS[jid] = {"status": "running", "pct": 0, "clip_file": clip_file}
     source = (PRJ.summary(str(JOBS_DIR), pid) or {}).get("source_slug", "")
     threading.Thread(target=_run_schedule, daemon=True,
-                     args=(jid, str(path), clip_file, source, title, str(body.get("description") or ""), when)).start()
+                     # sources dir fixed at request time, so a late-finishing job can't write elsewhere
+                     args=(jid, str(path), clip_file, source, title, str(body.get("description") or ""), when,
+                           str(SOURCES_DIR))).start()
     return {"job": jid}
 
 
