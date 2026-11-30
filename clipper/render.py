@@ -8,7 +8,9 @@ import re
 import subprocess
 
 from . import cuts as C
+from . import edits as E
 from . import layout as L
+from . import sfx as SFX
 from .brand import logo_file
 from .captions import build_ass
 from .subtitles import to_srt
@@ -98,7 +100,7 @@ def logo_chain(brand, aspect, vin, vout):
 def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
                caption_style="karaoke", aspects=("9:16",), reframe="auto",
                cam_box=None, game_box=None, style=None, brand=None, brand_dir=None,
-               silence_ms=0, remove_fillers=False, cuts=(), suffix="", spec_extra=None, crop_path=None):
+               silence_ms=0, remove_fillers=False, cuts=(), suffix="", spec_extra=None, crop_path=None, edits=None):
     """Render one clip in every requested aspect. Returns
     {files:{aspect:name}, file, srt, duration, reframe_used, base}."""
     os.makedirs(out_dir, exist_ok=True)
@@ -118,6 +120,11 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
     keep = [(a - start, b - start) for a, b in keep_abs]
     out_dur = C.total(keep)
     rw = C.remap_words(inr, keep_abs)
+    edits = E.clean_edits(edits)
+    mapped = E.map_edits(edits, keep_abs, out_dur)
+    zexpr = E.zoom_expr(mapped)
+    uses = [u for u in E.sfx_uses(mapped) if SFX.path_for(u[1])]
+    sounds = list(dict.fromkeys(u[1] for u in uses))
     dur = end - start
 
     # face track once (CPU), reused for every aspect
@@ -170,6 +177,9 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
         st[-1] = st[-1].replace("[v0]", "[v1]")
         cst, vl, al = cut_chain(keep, dur, has_audio)
         st += cst
+        if zexpr:  # after crop+cuts, before captions/logo so they stay unzoomed
+            st += E.zoom_chain(vl, "[vz]", ow, oh, zexpr, *E.zoom_anchor(mapped))
+            vl = "[vz]"
         st.append(f"{vl}subtitles={ass_name}[vs]")
         vlabel = "[vs]"
         if logo:
@@ -179,6 +189,12 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
         cmd = ["ffmpeg", "-y", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", os.path.abspath(video)]
         if logo:
             cmd += ["-i", logo]
+        for sid in sounds:  # sfx inputs come after the logo, so the logo stays [1:v]
+            cmd += ["-i", SFX.path_for(sid)]
+        if uses:
+            sp = al if al is None or al.startswith("[") else "[0:a]"
+            sst, al = E.sfx_chain(uses, sounds, 1 + bool(logo), sp)
+            st += sst
         graph = ";".join(st)
         if len(graph) > 6000:  # long keyframe expressions: keep under the Windows command-line limit
             with open(os.path.join(out_dir, "graph.txt"), "w", encoding="utf-8") as gf:
@@ -213,7 +229,7 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
             "cuts": [list(c) for c in cuts], "silence_ms": silence_ms,
             "remove_fillers": bool(remove_fillers), "caption_style": caption_style,
             "aspects": aspects, "reframe": reframe, "cam_box": cam_box, "game_box": game_box,
-            "crop_path": crop_path,
+            "crop_path": crop_path, "edits": edits,
             "style": style or {}, "show_title": bool(title), **(spec_extra or {})}
     with open(os.path.join(out_dir, base + ".edit.json"), "w", encoding="utf-8") as f:
         json.dump(spec, f)

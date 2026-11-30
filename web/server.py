@@ -32,6 +32,8 @@ from clipper.version import VERSION, REPO
 from clipper import sources as SRC
 from clipper import brand as BRAND
 from clipper import cuts as CUTS
+from clipper import edits as EDITS
+from clipper import sfx as SFX
 from clipper import scoring as SCORING
 from clipper import layout as LAY
 from clipper import projects as PRJ
@@ -565,16 +567,17 @@ def _finish_version(outdir, job_id, meta, clips, entry):
 
 
 def _render_version(outdir, job_id, meta, source, words, clip, opts, caption_style, title_on, nvenc,
-                    cuts=(), parent=None, version=1, shift=0.0):
+                    cuts=(), parent=None, version=1, shift=0.0, edits=()):
     """Render `clip` as a NEW clip entry (originals are never overwritten). `shift` = where `source`
     starts in the clip's time base (live span files); the saved entry keeps the original times."""
     from clipper.render import render_all
-    orig = clip
+    orig, saved_edits = clip, list(edits)
     if shift:
         sh = lambda a, b: (a - shift, b - shift)  # noqa: E731
         clip = {**clip, "start": clip["start"] - shift, "end": clip["end"] - shift}
         words = [{**w, "start": w["start"] - shift, "end": w["end"] - shift} for w in words]
         cuts = [sh(a, b) for a, b in cuts]
+        edits = [{**e, "t": e["t"] - shift} for e in edits if e["t"] >= shift]
     cj = outdir / "clips.json"
     clips = json.loads(cj.read_text(encoding="utf-8")) if cj.exists() else []
     index = _next_index(clips)
@@ -586,12 +589,12 @@ def _render_version(outdir, job_id, meta, source, words, clip, opts, caption_sty
                 cam_box=opts["cam_box"], game_box=opts["game_box"], crop_path=opts["crop_path"], style=opts["style"],
                 brand=BRAND.load(str(SETTINGS_DIR))["brand"], brand_dir=str(SETTINGS_DIR),
                 silence_ms=opts["silence_ms"], remove_fillers=opts["remove_fillers"], cuts=cuts,
-                suffix=f"_v{version}" if version > 1 else "")
+                suffix=f"_v{version}" if version > 1 else "", edits=edits)
     except Exception as e:  # noqa: BLE001
         return JSONResponse({"error": f"render failed: {e}"}, status_code=500)
     entry = {**orig, "file": res["file"], "files": res["files"], "srt": res["srt"], "base": res["base"],
              "duration": round(res["duration"], 2), "reframe_used": res["reframe_used"],
-             "caption_style": caption_style, "version": version}
+             "caption_style": caption_style, "version": version, "edits": saved_edits}
     if parent:
         entry["parent"] = parent
     return _finish_version(outdir, job_id, meta, clips, entry)
@@ -634,6 +637,7 @@ class ClipEditReq(BaseModel):
     cam_box: dict | None = None
     game_box: dict | None = None
     crop_path: list[dict] | None = None  # manual reframe keyframes [{t,x,y,zoom}]
+    edits: list[dict] | None = None  # zoom/sfx [{id,type,t(source s),dur,params}]; [] clears
     style: dict | None = None
     silence_ms: int | None = None
     remove_fillers: bool | None = None
@@ -653,6 +657,19 @@ def _load_spec(outdir: Path, entry: dict) -> dict:
         return json.loads(f.read_text(encoding="utf-8")) if f and f.is_file() else {}
     except (OSError, ValueError):
         return {}
+
+
+@app.get("/api/sfx")
+def sfx_list():
+    return SFX.list_sounds()
+
+
+@app.get("/api/sfx/{sid}.wav")
+def sfx_file(sid: str):
+    p = SFX.path_for(sid) if sid in SFX.SOUNDS else None
+    if not p:
+        return JSONResponse({"error": "unknown sound"}, status_code=404)
+    return FileResponse(p, media_type="audio/wav")
 
 
 @app.get("/api/clips/{job_id}/{fname}")
@@ -753,11 +770,13 @@ def clip_edit(job_id: str, fname: str, req: ClipEditReq):
     clip.update({"start": start, "end": end, "title": title or entry.get("title", "clip"),
                  "reason": "edited from " + entry["file"]})
     ver = int(entry.get("version", 1)) + 1
+    edits = EDITS.clean_edits(req.edits if req.edits is not None else spec.get("edits"))
     out = _render_version(outdir, job_id, meta, source, words, clip, opts,
                           req.caption_style or spec.get("caption_style", "karaoke"), title_on,
-                          req.nvenc, cuts=cuts, parent=entry.get("base"), version=ver, shift=shift)
+                          req.nvenc, cuts=cuts, parent=entry.get("base"), version=ver, shift=shift, edits=edits)
     if isinstance(out, dict):  # remember corrected words so the next edit keeps them
         sp = _load_spec(outdir, out)
+        sp["edits"] = edits  # source-time, not shifted
         sp["words"] = [w for w in words if w["end"] > start and w["start"] < end]
         (outdir / (out["base"] + ".edit.json")).write_text(json.dumps(sp), encoding="utf-8")
     return out
