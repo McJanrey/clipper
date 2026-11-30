@@ -171,6 +171,8 @@ export async function render(page, pid, fname) {
     clear(camHost);
     if (cur.reframe !== "split" || srcOk) return; // with source footage the boxes are edited on the live preview
     const bg = (entry.posters || {})["16:9"] || null;
+    // old live clips: no source footage and no full-width frame, so there is nothing to draw the webcam on
+    if (!bg) { camHost.append(h("p", { class: "hint" }, "No full frame is stored for this clip, so the webcam cannot be marked by hand. Split finds it automatically. Live clips made from now on keep their footage and can be framed on the preview.")); return; }
     const cam = h("div", { class: "camedit", style: bg ? { backgroundImage: `url("${clipUrl(pid, bg)}")` } : {}, "aria-label": "Draw the webcam area" });
     const boxEl = h("div", { class: "box" }); cam.append(boxEl);
     const show = () => { boxEl.style.display = cur.cam ? "block" : "none"; if (cur.cam) Object.assign(boxEl.style, { left: `${cur.cam.x * 100}%`, top: `${cur.cam.y * 100}%`, width: `${cur.cam.w * 100}%`, height: `${cur.cam.h * 100}%` }); };
