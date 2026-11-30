@@ -1,6 +1,8 @@
 """Pick viral clip ranges from the transcript using a local Ollama model."""
+import difflib
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -46,7 +48,15 @@ def ensure_ollama(timeout: int = 25) -> bool:
         time.sleep(1)
     return False
 
-SYSTEM = """You are a world-class short-form video editor (TikTok, Reels, YouTube Shorts).
+RUBRIC = """SCORING RUBRIC for the overall "score" (be honest, not generous):
+- 90-100 = exceptional, would post today, rare (about 1 in 20 moments).
+- 75-89 = strong, worth posting.
+- 60-74 = okay, only if the channel needs volume.
+- below 60 = skip.
+Scores must be spread out and justified by the "why". Most moments are 40-70. There is no
+quota: a great stream can have several 90s, a dull one none."""
+
+SYSTEM = ("""You are a world-class short-form video editor (TikTok, Reels, YouTube Shorts).
 You are given a timestamped transcript of a long video. Find the BEST self-contained
 moments that would go viral as a standalone vertical clip.
 
@@ -61,9 +71,121 @@ Also grade each clip 0-100 on: hook (how strong the first 3 seconds grab), flow 
 self-contained story arc), value (insight, laugh or emotion delivered), trend (fit with
 what is currently popular on short-form). "why" is ONE short sentence on the score.
 
+""" + RUBRIC + """
+
 Return STRICT JSON only, no prose:
 {{"clips":[{{"start":<seconds float>,"end":<seconds float>,"title":"<punchy 3-6 word hook>","reason":"<why it pops>","score":<0-100 overall viral potential>,"hook":<0-100>,"flow":<0-100>,"value":<0-100>,"trend":<0-100>,"why":"<one-line score rationale>"}}]}}
-"""
+""")
+
+
+# ---------- who we are clipping ----------
+def build_context(creator="", login="", game="", title="", notes="", title_label="Stream title"):
+    """Short 'who' string for every LLM prompt. Empty when nothing is known (local files).
+    e.g. Creator: CaseOh (twitch.tv/caseoh_). Category: Just Chatting. Stream title: "X". Notes: ..."""
+    creator, login = (creator or "").strip(), (login or "").strip()
+    if creator.lower() == "local file":
+        creator = ""
+    name = creator or login
+    parts = []
+    if name:
+        parts.append(f"Creator: {name}" + (f" (twitch.tv/{login})" if login else ""))
+    elif login:
+        parts.append(f"Channel: twitch.tv/{login}")
+    if (game or "").strip():
+        parts.append(f"Category: {game.strip()}")
+    if (title or "").strip():
+        parts.append(f'{title_label}: "{title.strip()[:120]}"')
+    if (notes or "").strip():
+        parts.append(f"Notes: {' '.join(notes.split())[:300]}")
+    return ". ".join(parts) + "." if parts else ""
+
+
+def _ctx_block(context):
+    if not (context or "").strip():
+        return ""
+    return (
+        f"\n\nABOUT THIS VIDEO: {context.strip()}\n"
+        "If a creator name is given, refer to them by that name; never say \"the streamer\" or "
+        "\"a streamer\" generically. Use the creator's real context (their game and format) "
+        "when judging and writing."
+    )
+
+
+# ---------- duplicate titles ----------
+AVOID_CAP = 30
+
+
+def _norm_title(t):
+    """lowercase, no punctuation/emoji, single spaces"""
+    return " ".join(re.sub(r"[^\w\s]|_", "", str(t or "").lower()).split())
+
+
+def is_dupe_title(title, existing, ratio=0.8):
+    """True if `title` equals (after normalising) or is >= `ratio` similar to any existing title."""
+    n = _norm_title(title)
+    if not n:
+        return False
+    for e in existing or []:
+        m = _norm_title(e)
+        if m and (n == m or difflib.SequenceMatcher(None, n, m).ratio() >= ratio):
+            return True
+    return False
+
+
+def _avoid_block(existing, strong=False):
+    titles = [t for t in (existing or []) if str(t).strip()][-AVOID_CAP:]
+    if not titles:
+        return ""
+    out = "\n\nAvoid these existing titles (do not reuse or closely paraphrase them): " + " | ".join(titles)
+    if strong:
+        out += "\nYour last try was too similar. Write a clearly DIFFERENT title about this moment's specific details."
+    return out
+
+
+_STOP = set("the a an and or but of to in on at is it that this i you he she we they was were be so just like um uh"
+            " yeah okay oh with for as my your his her its our their there then than".split())
+
+
+def _distinct_from(text, existing):
+    """Title built from the clip's own reason/transcript words that doesn't clash with `existing`."""
+    words = [w for w in re.findall(r"[\w']+", text or "") if w.lower() not in _STOP]
+    for i in range(0, max(1, len(words) - 3)):
+        cand = " ".join(words[i:i + 5]).upper()
+        if len(cand.split()) >= 3 and not is_dupe_title(cand, existing):
+            return cand[:80]
+    return ""
+
+
+def ensure_unique_title(title, existing, regen, fallback_text=""):
+    """Keep `title` unless it is a dupe; then try `regen()` once (stronger prompt), then
+    fall back to words from the clip itself. Never appends a number."""
+    if not is_dupe_title(title, existing):
+        return title
+    try:
+        t = (regen() or "").strip()
+    except Exception:  # noqa: BLE001
+        t = ""
+    if t and not is_dupe_title(t, existing):
+        return t
+    return _distinct_from(fallback_text, existing) or title
+
+
+def dedupe_titles(clips, model, existing=(), context="", snippet_for=None, title_fn=None):
+    """Make clip titles unique vs `existing` and each other (in order, best clip keeps its title).
+    Mutates clips. snippet_for(clip) -> transcript text for the re-ask/fallback."""
+    title_fn = title_fn or title_for
+    seen = list(existing or [])
+    for i, c in enumerate(clips):
+        t = c.get("title") or ""
+        if t:
+            text = " ".join(x for x in (c.get("reason") or "", snippet_for(c) if snippet_for else c.get("_snippet", "")) if x)
+            c["title"] = ensure_unique_title(
+                t, seen,
+                lambda: title_fn(model, text, seed=i, context=context, avoid=seen, strong=True),
+                fallback_text=text)
+        if c.get("title"):
+            seen.append(c["title"])
+    return clips
 
 
 def _lines(words, max_words=12, max_gap=1.2):
@@ -116,7 +238,7 @@ def _snap_end(words, start, min_s, max_s, duration):
     return min(max(end, floor), ceil)
 
 
-def _ask(model, transcript, min_s, max_s, temperature, extra_prompt=None):
+def _ask(model, transcript, min_s, max_s, temperature, extra_prompt=None, context="", avoid=None):
     focus = ""
     if extra_prompt:
         focus = (
@@ -126,6 +248,8 @@ def _ask(model, transcript, min_s, max_s, temperature, extra_prompt=None):
     prompt = (
         SYSTEM.format(min_s=min_s, max_s=max_s)
         + focus
+        + _ctx_block(context)
+        + _avoid_block(avoid)
         + "\n\nTRANSCRIPT:\n"
         + transcript
         + "\n\nReturn the JSON now."
@@ -170,7 +294,22 @@ HYPE_TITLES = [
 ]
 
 
-def title_for(model, snippet: str, seed: int = 0, temperature: float = 0.6) -> str:
+def _llm_json(prompt, model, temperature, num_ctx=2048, timeout=120):
+    """One small Ollama call that returns the parsed JSON object (raises on failure)."""
+    payload = {
+        "model": model, "prompt": prompt, "stream": False, "format": "json",
+        "think": False, "options": {"temperature": temperature, "num_ctx": num_ctx},
+    }
+    req = urllib.request.Request(
+        OLLAMA_URL, data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(json.loads(r.read()).get("response", "{}"))
+
+
+def title_for(model, snippet: str, seed: int = 0, temperature: float = 0.6,
+              context: str = "", avoid=None, strong: bool = False) -> str:
     """Punchy title for an action clip. Uses qwen if there's enough speech context,
     else falls back to a generic hype title."""
     snippet = (snippet or "").strip()
@@ -178,26 +317,17 @@ def title_for(model, snippet: str, seed: int = 0, temperature: float = 0.6) -> s
         return HYPE_TITLES[seed % len(HYPE_TITLES)]
     prompt = (
         "Give ONE punchy 3-6 word viral title (CAPS ok, no quotes) for this clip "
-        'moment. Return JSON {"title":"..."} only.\n\n' + snippet[:600]
+        'moment. Return JSON {"title":"..."} only.' + _ctx_block(context)
+        + _avoid_block(avoid, strong) + "\n\n" + snippet[:600]
     )
-    payload = {
-        "model": model, "prompt": prompt, "stream": False, "format": "json",
-        "think": False, "options": {"temperature": temperature, "num_ctx": 2048},
-    }
     try:
-        req = urllib.request.Request(
-            OLLAMA_URL, data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=120) as r:
-            raw = json.loads(r.read()).get("response", "{}")
-        t = json.loads(raw).get("title", "").strip()
+        t = str(_llm_json(prompt, model, temperature).get("title", "")).strip()
         return t[:80] or HYPE_TITLES[seed % len(HYPE_TITLES)]
     except Exception:  # noqa: BLE001
         return HYPE_TITLES[seed % len(HYPE_TITLES)]
 
 
-def judge_clip(model, snippet: str, temperature: float = 0.3):
+def judge_clip(model, snippet: str, temperature: float = 0.3, context: str = ""):
     """Score an action/chat candidate from what is said in it, on the same rubric as speech
     picks. Returns a dict with title, reason and parse_scores() fields, or None when there
     is too little speech to judge or the model fails."""
@@ -206,22 +336,13 @@ def judge_clip(model, snippet: str, temperature: float = 0.3):
         return None
     prompt = (
         "This moment from a stream had a spike in audio or chat. Judge it as a YouTube Short "
-        "from what is said. Be strict: most moments are 40-70, only rare ones pass 85. "
+        "from what is said. Be strict.\n" + RUBRIC + _ctx_block(context) + "\n"
         'Return JSON only: {"title":"<punchy 3-6 word hook>","reason":"<what happens, one '
         'sentence>","score":<0-100>,"hook":<0-100>,"flow":<0-100>,"value":<0-100>,'
         '"trend":<0-100>,"why":"<one-line score rationale>"}\n\nTranscript:\n' + snippet[:1200]
     )
-    payload = {
-        "model": model, "prompt": prompt, "stream": False, "format": "json",
-        "think": False, "options": {"temperature": temperature, "num_ctx": 2048},
-    }
     try:
-        req = urllib.request.Request(
-            OLLAMA_URL, data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=120) as r:
-            raw = json.loads(json.loads(r.read()).get("response", "{}"))
+        raw = _llm_json(prompt, model, temperature)
     except Exception:  # noqa: BLE001
         return None
     if not isinstance(raw, dict) or not _num_present(raw):
@@ -271,6 +392,8 @@ def pick_clips(
     window_s=600,
     temperature=0.4,
     extra_prompt=None,
+    context="",
+    avoid_titles=None,
 ):
     """Return up to n clip dicts sorted by score, clamped to valid ranges."""
     # window long videos so the transcript fits comfortably in context
@@ -288,7 +411,7 @@ def pick_clips(
         print(f"[pick] window {i + 1}/{len(windows)} ({len(chunk)} words) -> {model}")
         transcript = "\n".join(_lines(chunk))
         try:
-            raw.extend(_ask(model, transcript, min_s, max_s, temperature, extra_prompt))
+            raw.extend(_ask(model, transcript, min_s, max_s, temperature, extra_prompt, context, avoid_titles))
         except Exception as e:  # noqa: BLE001
             print(f"[pick] window {i + 1} failed: {e}")
 
@@ -328,4 +451,6 @@ def pick_clips(
         kept.append(c)
         if len(kept) >= n:
             break
+    dedupe_titles(kept, model, avoid_titles or (), context,
+                  snippet_for=lambda c: " ".join(w["word"] for w in words if c["start"] <= w["start"] < c["end"]))
     return kept

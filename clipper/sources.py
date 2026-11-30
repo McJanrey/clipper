@@ -26,7 +26,9 @@ LOCK = threading.RLock()
 DEFAULT_CREDIT = "Clip from {name}, full video: {link}"
 DEFAULT_DESC = "{title}\n\n{credit}\n\n{hashtags}"
 
-TRACKER_FIELDS = ["clip_file", "source", "posted_url", "posted_date", "views", "likes", "subs_gained"]
+# predicted_score is last so older tracker.csv files (without it) still load and keep their order
+TRACKER_FIELDS = ["clip_file", "source", "posted_url", "posted_date", "views", "likes", "subs_gained",
+                  "predicted_score", "posted_at"]  # posted_at = YouTube publishedAt (UTC ISO), set by sync
 SHEET_FIELDS = ["job_id", "clip_file", "title", "description", "source_video",
                 "start", "end", "duration", "score"]
 
@@ -292,7 +294,7 @@ def package_clip(d, profile, job_id, outdir, clip, source_url):
                 if not (r["job_id"] == job_id and r["clip_file"] == clip["file"])]
         rows.append({k: str(v) for k, v in row.items()})
         _write_csv(sheet, SHEET_FIELDS, rows)
-        _ensure_tracker_row(d, f"{job_id}/{clip['file']}", slug)
+        _ensure_tracker_row(d, f"{job_id}/{clip['file']}", slug, clip.get("score"))
     return {"yt_title": title, "yt_description": desc}
 
 
@@ -319,15 +321,22 @@ def tracker_path(d):
 
 
 def load_tracker(d):
-    return _read_csv(tracker_path(d))
+    rows = _read_csv(tracker_path(d))
+    for r in rows:
+        r.setdefault("predicted_score", "")  # CSVs written before the column existed
+        r.setdefault("posted_at", "")
+    return rows
 
 
-def _ensure_tracker_row(d, clip_file, slug):
+def _ensure_tracker_row(d, clip_file, slug, predicted=None):
     with LOCK:
         os.makedirs(d, exist_ok=True)
         rows = load_tracker(d)
         if not any(r["clip_file"] == clip_file and r["source"] == slug for r in rows):
-            rows.append({k: "" for k in TRACKER_FIELDS} | {"clip_file": clip_file, "source": slug})
+            row = {k: "" for k in TRACKER_FIELDS} | {"clip_file": clip_file, "source": slug}
+            if predicted is not None:
+                row["predicted_score"] = str(predicted)
+            rows.append(row)
             _write_csv(tracker_path(d), TRACKER_FIELDS, rows)
 
 
@@ -396,3 +405,138 @@ def tracker_stats(rows, profiles):
     best = sorted((r for r in rows if _n(r.get("views")) > 0),
                   key=lambda r: _n(r["views"]), reverse=True)
     return {"per_source": per, "best": best[:10]}
+
+
+# ---------- calibration: did higher predicted scores really get more views? ----------
+# Next step (once >= 20 Shorts are posted): auto-adjust the scores from this report. Not done yet on purpose.
+CAL_BANDS = (("90+", 90, 101), ("75-89", 75, 90), ("60-74", 60, 75), ("<60", -1, 60))
+CAL_MIN_POSTED = 10   # fewer than this: no verdict
+CAL_MIN_RHO = 5       # Spearman needs at least this many posted rows
+
+
+def _num(v):
+    try:
+        return float(v) if str(v).strip() != "" else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _ranks(xs):
+    """1-based ranks, ties share the average rank."""
+    order = sorted(range(len(xs)), key=lambda i: xs[i])
+    out, i = [0.0] * len(xs), 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and xs[order[j + 1]] == xs[order[i]]:
+            j += 1
+        for k in range(i, j + 1):
+            out[order[k]] = (i + j) / 2 + 1
+        i = j + 1
+    return out
+
+
+def spearman(xs, ys):
+    """Spearman rank correlation (ties handled); None if undefined (too short or no variation)."""
+    if len(xs) != len(ys) or len(xs) < 2:
+        return None
+    rx, ry = _ranks(xs), _ranks(ys)
+    mx, my = sum(rx) / len(rx), sum(ry) / len(ry)
+    sxx = sum((a - mx) ** 2 for a in rx)
+    syy = sum((b - my) ** 2 for b in ry)
+    if sxx == 0 or syy == 0:
+        return None
+    return sum((a - mx) * (b - my) for a, b in zip(rx, ry)) / (sxx * syy) ** 0.5
+
+
+def calibration(rows):
+    """Posted Shorts with a numeric view count vs the score we predicted for them."""
+    pts = []
+    for r in rows:
+        v, sc = _num(r.get("views")), _num(r.get("predicted_score"))
+        if r.get("posted_url") and v is not None and sc is not None:
+            pts.append((sc, v))
+    bands = []
+    for name, lo, hi in CAL_BANDS:
+        vs = sorted(v for sc, v in pts if lo <= sc < hi)
+        mid = len(vs) // 2
+        median = None if not vs else (vs[mid] if len(vs) % 2 else (vs[mid - 1] + vs[mid]) / 2)
+        bands.append({"band": name, "count": len(vs), "median_views": median,
+                      "mean_views": round(sum(vs) / len(vs), 1) if vs else None})
+    n = len(pts)
+    rho = spearman([p[0] for p in pts], [p[1] for p in pts]) if n >= CAL_MIN_RHO else None
+    rho = None if rho is None else round(rho, 2)
+    if n < CAL_MIN_POSTED:
+        verdict = f"Too few posted Shorts to judge yet ({n} of {CAL_MIN_POSTED} needed)."
+    elif rho is None:
+        verdict = "Scores and views show no pattern yet (all scores or all views are identical)."
+    elif rho >= 0.3:
+        verdict = f"Higher scores did get more views (rank correlation {rho})."
+    elif rho > 0.1:
+        verdict = f"Higher scores got slightly more views, a weak signal (rank correlation {rho})."
+    elif rho > -0.1:
+        verdict = f"Scores do not predict views yet (rank correlation {rho})."
+    else:
+        verdict = f"Higher scores got fewer views, the scoring is backwards so far (rank correlation {rho})."
+    return {"posted": n, "needed": CAL_MIN_POSTED, "bands": bands, "rho": rho, "verdict": verdict,
+            "post_times": post_times(rows)}
+
+
+# ---------- best time to post (tier-1 audience = US Eastern) ----------
+# Until enough of MJ's own Shorts are posted, fall back to published studies
+# (SocialPilot 301k videos, PostEverywhere 6.5k Shorts, CoSchedule): Friday late afternoon
+# is the most consistent Shorts window. Times are US Eastern, the largest T1 audience.
+POST_TIME_DEFAULT = ("Friday 4 to 7 PM ET, or weekdays 2 to 4 PM ET (from published studies; "
+                     "your own Shorts will replace this once enough are posted).")
+POST_MIN_POSTED = 10
+POST_BLOCK_H = 3
+DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+
+def _nth_sunday(year, month, n):
+    from datetime import date, timedelta
+    d = date(year, month, 1)
+    d += timedelta(days=(6 - d.weekday()) % 7)
+    return d + timedelta(weeks=n - 1)
+
+
+def to_eastern(utc_iso):
+    """UTC ISO timestamp -> naive US Eastern datetime. DST: 2nd Sunday of March 2 AM
+    to 1st Sunday of November 2 AM (fixed US rule; avoids needing tzdata on Windows)."""
+    from datetime import datetime, timedelta
+    t = datetime.fromisoformat(utc_iso.replace("Z", "+00:00")).replace(tzinfo=None)
+    start = datetime.combine(_nth_sunday(t.year, 3, 2), datetime.min.time()) + timedelta(hours=7)   # 2 AM EST = 07 UTC
+    end = datetime.combine(_nth_sunday(t.year, 11, 1), datetime.min.time()) + timedelta(hours=6)    # 2 AM EDT = 06 UTC
+    return t - timedelta(hours=4 if start <= t < end else 5)
+
+
+def _hour_label(h):
+    return f"{(h % 12) or 12} {'AM' if h < 12 else 'PM'}"
+
+
+def post_times(rows):
+    """Median views per (weekday, 3-hour ET block) of posted Shorts; best block once enough data."""
+    pts = []
+    for r in rows:
+        v = _num(r.get("views"))
+        if r.get("posted_url") and r.get("posted_at") and v is not None:
+            try:
+                pts.append((to_eastern(r["posted_at"]), v))
+            except ValueError:
+                continue
+    buckets = {}
+    for t, v in pts:
+        key = (t.weekday(), t.hour // POST_BLOCK_H * POST_BLOCK_H)
+        buckets.setdefault(key, []).append(v)
+    slots = []
+    for (d, hr), vs in buckets.items():
+        vs.sort()
+        m = len(vs) // 2
+        med = vs[m] if len(vs) % 2 else (vs[m - 1] + vs[m]) / 2
+        slots.append({"slot": f"{DAYS[d]} {_hour_label(hr)} to {_hour_label((hr + POST_BLOCK_H) % 24)} ET",
+                      "posts": len(vs), "median_views": med})
+    slots.sort(key=lambda s: (s["posts"] >= 2, s["median_views"]), reverse=True)
+    if len(pts) < POST_MIN_POSTED or not slots or slots[0]["posts"] < 2:
+        best = f"Not enough of your own data yet ({len(pts)} of {POST_MIN_POSTED} Shorts). Start with {POST_TIME_DEFAULT}"
+    else:
+        best = f"Your best slot so far: {slots[0]['slot']} (median {round(slots[0]['median_views'])} views over {slots[0]['posts']} Shorts)."
+    return {"posted_with_time": len(pts), "needed": POST_MIN_POSTED, "best": best, "slots": slots[:6]}

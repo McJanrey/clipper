@@ -87,6 +87,8 @@ class ClipReq(BaseModel):
     silence_ms: int | None = None
     remove_fillers: bool | None = None
     chat_peaks: str | None = None  # path to a chat-burst JSON (live clipping)
+    context: str = ""  # "who we are clipping" for the LLM prompts; built from uploader/title when empty
+    avoid_titles: list[str] | None = None  # titles already in the project; new ones must differ
 
 
 class EditReq(BaseModel):
@@ -231,6 +233,10 @@ def _run_job(job_id: str, req: ClipReq):
     req.clips = max(0, min(req.clips, 40))
     req.min_s = max(3, min(req.min_s, 600))
     req.max_s = max(req.min_s, min(req.max_s, 600))
+    up = (req.uploader or "").strip()
+    if not req.context and up and up.lower() != "local file":
+        from clipper.pick import build_context
+        req.context = build_context(creator=up, title=req.vid_title or "", title_label="Video title")
     _write_meta(job_id, req, "running")
 
     if RUN_LOCK.locked():
@@ -267,6 +273,10 @@ def _run_subprocess(job_id, req, job, outdir):
             cmd += [flag, json.dumps(o[key])]
     if req.chat_peaks:
         cmd += ["--chat-peaks", req.chat_peaks]
+    if req.context:
+        cmd += ["--context", req.context]
+    if req.avoid_titles:
+        cmd += ["--avoid-titles", json.dumps(req.avoid_titles[-30:])]
     if req.nvenc:
         cmd.append("--nvenc")
     if not req.title:
@@ -1013,6 +1023,11 @@ def tracker_get():
     return {"rows": rows, "stats": SRC.tracker_stats(rows, profiles)}
 
 
+@app.get("/api/calibration")
+def calibration_get():
+    return SRC.calibration(SRC.load_tracker(SOURCES_DIR))
+
+
 @app.put("/api/tracker/row")
 def tracker_put(body: dict):
     row, errs = SRC.update_tracker_row(SOURCES_DIR, body)
@@ -1037,6 +1052,7 @@ def _live_process(spec: dict) -> dict:
         hard_cap=max_s if prof else 0, caption_style=ch["caption_style"], aspects=ch["aspects"],
         reframe=ch["reframe"], prompt=(prof or {}).get("prompt") or None,
         vid_title=f"[live] {spec['login']} {spec['chunk']}", chat_peaks=spec["peaks"],
+        context=spec.get("context", ""), avoid_titles=spec.get("avoid_titles"),
         llm_model=os.environ.get("CLIPPER_LLM_MODEL", "llama3.1:8b"))
     _run_job(jid, req)
     outdir = JOBS_DIR / jid

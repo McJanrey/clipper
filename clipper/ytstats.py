@@ -290,7 +290,7 @@ def _fetch_shorts(uploads):
             if 0 < parse_duration(v["contentDetails"].get("duration")) <= SHORT_MAX_S:
                 st = v.get("statistics", {})
                 shorts.append({"id": v["id"], "title": v["snippet"]["title"],
-                               "date": v["snippet"]["publishedAt"][:10],
+                               "date": v["snippet"]["publishedAt"][:10], "at": v["snippet"]["publishedAt"],
                                "views": int(st.get("viewCount", 0)), "likes": int(st.get("likeCount", 0))})
     return shorts
 
@@ -330,7 +330,7 @@ def sync(tracker_dir, clips):
             if not row:
                 row = {k: "" for k in SRC.TRACKER_FIELDS} | {"clip_file": c["clip_file"], "source": c.get("source") or "youtube"}
                 rows.append(row)
-            row.update(posted_url=f"https://youtube.com/shorts/{s['id']}", posted_date=s["date"],
+            row.update(posted_url=f"https://youtube.com/shorts/{s['id']}", posted_date=s["date"], posted_at=s.get("at", ""),
                        views=str(s["views"]), likes=str(s["likes"]))
             if analytics_error is None:
                 row["subs_gained"] = str(subs.get(s["id"], 0))

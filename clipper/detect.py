@@ -3,7 +3,7 @@
 Speech clips come from the LLM reading the transcript (great for podcasts/IRL).
 Action clips come from loudness spikes in the audio (great for gaming/hype with
 little speech). The two are merged, de-overlapped, and ranked together."""
-from .pick import judge_clip, pick_clips, title_for
+from .pick import dedupe_titles, judge_clip, pick_clips, title_for
 from .scoring import flat_scores
 from .signals import energy_peaks
 
@@ -63,11 +63,11 @@ def _chat_clips(moments, words, duration, min_s, max_s):
     return out
 
 
-def judge_spikes(cands, model, limit=JUDGE_LIMIT, judge=judge_clip):
+def judge_spikes(cands, model, limit=JUDGE_LIMIT, judge=judge_clip, context=""):
     """Let the LLM score the strongest spike candidates from their transcript. A judged
     clip takes the LLM's score + a small spike nudge; the rest keep their capped estimate."""
     for c in sorted(cands, key=lambda c: c.get("energy", 0), reverse=True)[:limit]:
-        j = judge(model, c.get("_snippet", ""))
+        j = judge(model, c.get("_snippet", ""), context=context) if context else judge(model, c.get("_snippet", ""))
         if not j:
             continue
         nudge = int(round(SPIKE_NUDGE * c.get("energy", 0)))
@@ -110,20 +110,24 @@ def interval_clips(duration, interval, start=0.0):
 
 
 def detect_clips(video, wav, words, duration, model="llama3.1:8b", n=40,
-                 min_s=18, max_s=60, extra_prompt=None, min_score=0, chat_moments=None):
+                 min_s=18, max_s=60, extra_prompt=None, min_score=0, chat_moments=None,
+                 context="", avoid_titles=None):
     """Return clips mixing speech-driven and action-driven moments.
 
     If min_score > 0 (auto mode) every non-overlapping moment at/above that
     score is kept, up to n. If min_score == 0, the top n are kept.
+    context: "who we are clipping" string for every LLM prompt (see pick.build_context).
+    avoid_titles: titles already in the session/project; new titles are made distinct from them.
     """
     speech = pick_clips(words, duration, model=model, n=n,
-                        min_s=min_s, max_s=max_s, extra_prompt=extra_prompt)
+                        min_s=min_s, max_s=max_s, extra_prompt=extra_prompt,
+                        context=context, avoid_titles=avoid_titles)
     for c in speech:
         c["source"] = "speech"
 
     action = _action_clips(wav, words, duration, model, min_s, max_s)
     chat = _chat_clips(chat_moments, words, duration, min_s, max_s) if chat_moments else []
-    judge_spikes(action + chat, model)
+    judge_spikes(action + chat, model, context=context)
     if chat_moments:
         boost_by_chat(speech + action, chat_moments)
 
@@ -142,9 +146,16 @@ def detect_clips(video, wav, words, duration, model="llama3.1:8b", n=40,
             break
 
     # title the surviving action clips (cheap: only the ones we keep)
+    seen = list(avoid_titles or []) + [c["title"] for c in kept if c.get("title")]
     for c in kept:
         if c.get("source") in ("action", "chat") and not c.get("title"):
-            c["title"] = title_for(model, c.pop("_snippet", ""), seed=c.get("_seed", 0))
+            c["title"] = title_for(model, c.get("_snippet", ""), seed=c.get("_seed", 0),
+                                   context=context, avoid=seen)
+            seen.append(c["title"])
+    # unique vs the session's existing titles and each other (best-scored clip keeps its title)
+    dedupe_titles(kept, model, avoid_titles or (), context,
+                  snippet_for=lambda c: c.get("_snippet") or _snippet(words, c["start"], c["end"]))
+    for c in kept:
         c.pop("_snippet", None)
         c.pop("_seed", None)
         c.pop("energy", None)

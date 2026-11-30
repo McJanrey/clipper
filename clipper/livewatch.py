@@ -17,6 +17,7 @@ import urllib.request
 from datetime import datetime
 
 from . import twitch as T
+from .pick import build_context
 
 GQL_URL = "https://gql.twitch.tv/gql"
 GQL_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"  # public web-player client id, no login
@@ -519,7 +520,7 @@ class Manager:
         self.processing = {"sid": sid, "name": name}
         try:
             res = self.d.process({"input": src, "peaks": pk, "channel": ch, "login": s["login"],
-                                  "chunk": name, "session": sid})
+                                  "chunk": name, "session": sid, **self._who(s, ch)})
         finally:
             self.processing = None
         if not res or not res.get("ok"):
@@ -538,6 +539,14 @@ class Manager:
             self._rm(os.path.join(raw, name))
         if added:
             self.event("clips", f"{added} new clip{'s' if added != 1 else ''} from {s['login']}", s["login"], sid)
+
+    def _who(self, s, ch):
+        """LLM context (creator, game, live title, notes) + titles already in the session project."""
+        st = self.status_by.get(s["login"], {})
+        ctx = build_context(login=s["login"], game=st.get("game", ""),
+                            title=st.get("title") or s.get("title", ""), notes=ch.get("notes", ""))
+        titles = [e.get("title", "") for e in T.load_json(os.path.join(self.project_dir(s), "clips.json"), [])]
+        return {"context": ctx, "avoid_titles": [t for t in titles if t][-30:]}
 
     def _merge(self, s, ch, c, res, proc_epoch):
         """Move a chunk job's clips into the session project; dedupe against earlier chunks."""

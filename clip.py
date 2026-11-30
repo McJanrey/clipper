@@ -61,6 +61,10 @@ def main():
                     help="folder holding settings.json (brand kit) and the logo")
     ap.add_argument("--chat-peaks", default=None,
                     help="JSON file of chat-burst moments [{time,strength,win_start,win_end}] (live clipping)")
+    ap.add_argument("--context", default="",
+                    help="who we are clipping (creator, game, title) for the LLM prompts")
+    ap.add_argument("--avoid-titles", default=None,
+                    help="JSON list of titles already in the project; new titles must differ")
     ap.add_argument("--nvenc", action="store_true", help="GPU encode (h264_nvenc)")
     ap.add_argument("--no-cuda", action="store_true", help="force CPU whisper")
     args = ap.parse_args()
@@ -127,10 +131,15 @@ def main():
         else:
             cap = args.clips if args.clips > 0 else 40
             threshold = 0 if args.clips > 0 else args.min_score
+            try:
+                avoid = [str(t) for t in json.loads(args.avoid_titles)] if args.avoid_titles else None
+            except (ValueError, TypeError):
+                avoid = None
             clips = detect_clips(
                 source, wav, words, duration, model=args.llm_model, n=cap,
                 min_s=args.min, max_s=args.max, extra_prompt=args.prompt,
                 min_score=threshold, chat_moments=chat_moments,
+                context=args.context, avoid_titles=avoid,
             )
     finally:
         if wav and os.path.isfile(wav):

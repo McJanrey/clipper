@@ -147,11 +147,29 @@ export async function render(page) {
   }
 
   // ---- tracker ----
-  let trData = { rows: [], stats: { per_source: {} } }, sort = "clip";
+  let trData = { rows: [], stats: { per_source: {} } }, sort = "clip", cal = null;
   async function loadTracker() {
     clear(tracker).append(h("div", { class: "skel", style: { height: "160px", borderRadius: "12px" } }));
     try { trData = await api("/api/tracker"); } catch (e) { clear(tracker).append(errorState(e.message, loadTracker)); return; }
+    try { cal = await api("/api/calibration"); } catch { cal = null; /* report is optional */ }
     drawTracker();
+  }
+  function calibrationPanel() {
+    if (!cal) return null;
+    const v = (x) => (x == null ? "n/a" : fmtNum(Math.round(x)));
+    const td = (t, num) => h("td", { class: num ? "num" : "", style: { padding: "6px 8px", textAlign: num ? "right" : "left" } }, t);
+    const th = (t, num) => h("th", { style: { padding: "8px", whiteSpace: "normal", textAlign: num ? "right" : "left" } }, t);
+    return h("section", { class: "panel stack", style: { gap: "8px" } },
+      h("div", null, h("h2", null, "Do scores predict views?"), h("p", { class: "sub" }, cal.verdict)),
+      h("div", { class: "table-wrap" }, h("table", null,
+        h("thead", null, h("tr", null, th("Predicted score"), th("Shorts", true), th("Median views", true), th("Mean views", true))),
+        h("tbody", null, cal.bands.map((b) => h("tr", null, td(b.band), td(b.count, true), td(v(b.median_views), true), td(v(b.mean_views), true)))))),
+      h("p", { class: "hint" }, `Posted Shorts with a score and a view count: ${cal.posted}.`),
+      cal.post_times ? h("div", { class: "stack", style: { gap: "6px", marginTop: "8px" } },
+        h("h3", null, "Best time to post"), h("p", { class: "sub" }, cal.post_times.best),
+        cal.post_times.slots.length ? h("div", { class: "table-wrap" }, h("table", null,
+          h("thead", null, h("tr", null, th("Slot"), th("Shorts", true), th("Median views", true))),
+          h("tbody", null, cal.post_times.slots.map((s) => h("tr", null, td(s.slot), td(s.posts, true), td(v(s.median_views), true)))))) : null) : null);
   }
   function drawTracker() {
     const per = trData.stats.per_source, rows = trData.rows.slice();
@@ -178,6 +196,7 @@ export async function render(page) {
       ytRow(),
       h("p", { class: "muted" }, "Log each Short you post. Rows are stored in clips/sources/tracker.csv."),
       Object.keys(per).length ? h("div", { class: "stat-grid" }, Object.entries(per).map(([k, s]) => stat(k, s))) : null,
+      calibrationPanel(),
       rows.length ? h("div", { class: "table-wrap" }, h("table", null, h("thead", null, h("tr", null, ["Clip", "Source", "Posted URL", "Date", "Views", "Likes", "Subs gained", ""].map((t) => h("th", null, t)))), body))
         : emptyState({ ic: "chart", title: "No tracked clips yet", text: "Clips from a run show up here once a source has produced them." })));
   }
