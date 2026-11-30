@@ -144,6 +144,15 @@ class Sync(Base):
         self.assertEqual([m["clip_file"] for m in r["matched"]], ["gone/01.mp4"])
         self.assertEqual(S.load_tracker(self.d)[0]["views"], "62")
 
+    def test_posted_time_moves_to_publish_time_not_back(self):
+        S._ensure_tracker_row(self.d, "j1/01.mp4", "creator")
+        S.update_tracker_row(self.d, {"clip_file": "j1/01.mp4", "source": "creator",
+                                      "posted_url": f"https://youtube.com/shorts/{vid(1)}", "posted_at": "2026-11-01T00:00:00Z"})
+        self.use(Fake([video(1, "Big Win", views=5)]))
+        Y.sync(self.d, [])
+        at = S.load_tracker(self.d)[0]["posted_at"]
+        self.assertGreater(at, "2026-11-01T00:00:00Z")  # moved forward to YouTube's publish time
+
     def test_analytics_failure_keeps_views_and_likes(self):
         S._ensure_tracker_row(self.d, "j1/01.mp4", "creator")
         S.update_tracker_row(self.d, {"clip_file": "j1/01.mp4", "source": "creator", "subs_gained": "3"})

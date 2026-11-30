@@ -20,7 +20,7 @@ TITLE_MAX = 100
 DESC_MAX = 5000
 SHORTS_TAG = " #Shorts"
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-RESERVED = {"tracker", "web", "schedule", "drive"}  # schedule.json / drive.json (logs) live beside the profiles
+RESERVED = {"tracker", "web", "schedule", "drive", "autopost"}  # schedule/drive/autopost.json live beside the profiles
 LOCK = threading.RLock()
 
 DEFAULT_CREDIT = "Clip from {name}, full video: {link}"

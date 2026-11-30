@@ -40,6 +40,8 @@ from clipper import livewatch as LW
 from clipper import ytstats as YTS
 from clipper import drive as DR
 from clipper import updater as UPD
+from clipper import autopost as AP
+from clipper.pick import has_profanity, is_ad_read
 from clipper.captions import TEMPLATE_NAMES, CAPTION_PRESETS
 
 ROOT = Path(__file__).resolve().parent
@@ -1211,6 +1213,7 @@ def _live_startup():
     DR.DIR = SOURCES_DIR
     if os.environ.get("CLIPPER_LIVE", "1") != "0":
         DR.start_timer()
+        _autopost_timer()
     if os.environ.get("CLIPPER_LIVE", "1") != "0":
         live().start()
 
@@ -1409,6 +1412,113 @@ def _run_schedule(jid: str, path: str, clip_file: str, source: str, title: str, 
         job.update(status="error", error=str(e))
     except (httpx.HTTPError, OSError) as e:
         job.update(status="error", error=f"Upload failed: {e}")
+
+
+# ---------------- auto-post (N Shorts a day, rotating slots) ----------------
+AP_LOCK = threading.Lock()
+AP_STATE = {"last_run": None, "last_error": None, "last": [], "running": False}
+
+
+def _autopost_candidates():
+    """Finished clips that may be scheduled: project done, permission gate passed, no swearing, no ad
+    reads, and only the newest project of each source video (a re-clip replaces the old run)."""
+    newest = {}
+    for meta in JOBS_DIR.glob("*/meta.json"):
+        pid = meta.parent.name
+        try:
+            m = json.loads(meta.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not PRJ.valid_id(pid) or m.get("status") != "done" or _schedule_gate(pid):
+            continue
+        k = AP.source_key(m.get("source"))
+        if k not in newest or (m.get("created") or 0) > (newest[k][1].get("created") or 0):
+            newest[k] = (meta.parent, m)
+    out = []
+    for pdir, m in newest.values():
+        pid = pdir.name
+        for c in PRJ.load_clips(str(pdir)):
+            t = (c.get("yt_title") or c.get("title") or "").strip()
+            if not (c.get("file") and t and not has_profanity(t) and (pdir / c["file"]).is_file()):
+                continue
+            try:
+                words = json.loads((pdir / f"{c.get('base') or Path(c['file']).stem}.edit.json").read_text(encoding="utf-8")).get("words", [])
+            except (OSError, ValueError):
+                words = []
+            if is_ad_read(" ".join(w.get("word", "") for w in words)):
+                continue
+            out.append({"clip_file": f"{pid}/{c['file']}", "title": t, "score": c.get("score"),
+                        "family": f"{pid}/{c.get('parent') or c.get('base') or c['file']}", "version": c.get("version") or 1,
+                        "created": m.get("created") or 0, "uploader": m.get("uploader", ""),
+                        "source": m.get("source_slug", "")})
+    return out
+
+
+def _autopost_run():
+    """Upload what the plan says (one at a time). Safe to call from the timer and the Run now button."""
+    from datetime import datetime, timezone
+    if not AP_LOCK.acquire(blocking=False):
+        return
+    done = []
+    AP_STATE["running"] = True
+    try:
+        todo = AP.plan(AP.load(str(SOURCES_DIR)), datetime.now(timezone.utc),
+                       YTS.load_schedule(str(SOURCES_DIR)), _autopost_candidates())
+        if todo:
+            st = YTS.status()
+            if not (st["connected"] and st["can_upload"]):
+                raise YTS.YTError("YouTube is not connected for uploads. Reconnect it on the Sources page.")
+        for c, slot in todo:
+            when = SRC.from_eastern(slot).replace(tzinfo=timezone.utc)
+            res = YTS.schedule_short(str(JOBS_DIR / c["clip_file"]), c["title"], AP.description(c["uploader"]), when)
+            YTS.record_schedule(str(SOURCES_DIR), c["clip_file"], c["source"], c["title"], res)
+            pid, _, fname = c["clip_file"].partition("/")
+            DR.queue_scheduled(JOBS_DIR, pid, fname, res["publish_at"])
+            done.append({"title": c["title"], "label": SRC.et_label(slot), "video_id": res["video_id"]})
+        AP_STATE["last_error"] = None
+    except YTS.YTError as e:
+        AP_STATE["last_error"] = str(e)
+    except (httpx.HTTPError, OSError) as e:
+        AP_STATE["last_error"] = f"Upload failed: {e}"
+    finally:
+        AP_STATE.update(last_run=time.time(), last=done, running=False)
+        AP_LOCK.release()
+
+
+def _autopost_timer(interval_s=3600):
+    def loop():
+        time.sleep(120)  # let the app settle first
+        while True:
+            _autopost_run()
+            time.sleep(interval_s)
+    threading.Thread(target=loop, daemon=True, name="autopost").start()
+
+
+@app.get("/api/autopost")
+def autopost_get():
+    from datetime import datetime, timezone
+    st, now = AP.load(str(SOURCES_DIR)), datetime.now(timezone.utc)
+    items = YTS.load_schedule(str(SOURCES_DIR))
+    nxt = AP.plan(st, now, items, _autopost_candidates(), preview=True)
+    return {**st, **AP_STATE, "uploads_today": AP.uploads_today(items, now), "daily_cap": AP.DAILY_UPLOADS,
+            "next": [{"title": c["title"], "score": c.get("score"), "label": SRC.et_label(t)} for c, t in nxt]}
+
+
+@app.put("/api/autopost")
+def autopost_put(body: dict):
+    try:
+        AP.save(str(SOURCES_DIR), AP.clean(body, AP.load(str(SOURCES_DIR))))
+    except (TypeError, ValueError):
+        return _err("Invalid auto-post settings.")
+    return autopost_get()
+
+
+@app.post("/api/autopost/run")
+def autopost_run_now():
+    if AP_STATE["running"]:
+        return _err("Auto-post is already running.", 409)
+    threading.Thread(target=_autopost_run, daemon=True).start()
+    return {"started": True}
 
 
 @app.post("/api/youtube/schedule")

@@ -1,4 +1,4 @@
-import { h, api, icon, clear, toast, modal, confirmDialog, skeletons, emptyState, errorState, store, fmtNum } from "./core.js";
+import { h, api, icon, clear, toast, modal, confirmDialog, skeletons, emptyState, errorState, store, fmtNum, switchEl } from "./core.js";
 import { projectCard } from "./projects.js";
 
 const BLANK = { name: "", channel_url: "", links: [], credit_template: "Clip from {name}, full video: {link}", hashtags: [], description_template: "{title}\n\n{credit}\n\n{hashtags}", min_s: 15, max_s: 59, min_score: 72, caption_style: "karaoke", prompt: "", notes: "", policy: "" };
@@ -149,12 +149,13 @@ export async function render(page) {
   }
 
   // ---- tracker ----
-  let sched = [];
+  let sched = [], ap = null;
   let trData = { rows: [], stats: { per_source: {} } }, sort = "clip", cal = null;
   async function loadTracker() {
     clear(tracker).append(h("div", { class: "skel", style: { height: "160px", borderRadius: "12px" } }));
     try { trData = await api("/api/tracker"); } catch (e) { clear(tracker).append(errorState(e.message, loadTracker)); return; }
     try { sched = await api("/api/youtube/scheduled"); } catch { sched = []; }
+    try { ap = await api("/api/autopost"); } catch { ap = null; }
     try { cal = await api("/api/calibration"); } catch { cal = null; /* report is optional */ }
     drawTracker();
   }
@@ -174,6 +175,33 @@ export async function render(page) {
         cal.post_times.slots.length ? h("div", { class: "table-wrap" }, h("table", null,
           h("thead", null, h("tr", null, th("Slot"), th("Shorts", true), th("Median views", true))),
           h("tbody", null, cal.post_times.slots.map((s) => h("tr", null, td(s.slot), td(s.posts, true), td(v(s.median_views), true)))))) : null) : null);
+  }
+  function autopostPanel() {
+    if (!ap) return null;
+    const save = async (body) => {
+      try { ap = await api("/api/autopost", { method: "PUT", body }); toast("Saved"); drawTracker(); } catch (e) { toast(e.message, "error"); }
+    };
+    const sw = switchEl("Auto-post", ap.enabled, (on) => save({ enabled: on }));
+    const ago = ap.last_run ? `Last run ${new Date(ap.last_run * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "Not run yet";
+    return h("section", { class: "panel stack", style: { gap: "10px" } },
+      h("div", { class: "row wrap", style: { gap: "12px", justifyContent: "space-between" } },
+        h("div", null, h("h2", null, "Auto-post"), h("p", { class: "sub" }, "Schedules your best unposted clips on rotating times so the tracker learns which hours win. Checks every hour.")),
+        sw.el),
+      h("div", { class: "row wrap", style: { gap: "12px" } },
+        h("label", { class: "field" }, h("span", null, "Shorts per day"),
+          h("select", { class: "select sm", style: { width: "90px" }, onchange: (e) => save({ per_day: e.target.value }) },
+            [1, 2, 3].map((n) => h("option", { value: n, selected: ap.per_day === n }, n)))),
+        h("label", { class: "field" }, h("span", null, "Minimum score"),
+          h("input", { class: "input sm", type: "number", min: 0, max: 100, value: ap.min_score, style: { width: "90px" }, onchange: (e) => save({ min_score: e.target.value }) })),
+        h("button", { class: "btn sm", disabled: ap.running, "aria-busy": ap.running ? "true" : null, onclick: async () => {
+          try { await api("/api/autopost/run", { method: "POST" }); toast("Auto-post running"); setTimeout(loadTracker, 4000); } catch (e) { toast(e.message, "error"); }
+        } }, "Run now")),
+      h("p", { class: "hint" }, `${ago}. Uploads today: ${ap.uploads_today} of ${ap.daily_cap} (YouTube's daily limit resets at midnight Pacific).`),
+      ap.last_error ? h("p", { class: "hint", role: "alert", style: { color: "#ff8a8e" } }, ap.last_error) : null,
+      ap.next.length ? h("div", { class: "stack", style: { gap: "6px" } }, h("h3", null, ap.enabled ? "Next up" : "Would post next"),
+        ap.next.map((n) => h("div", { class: "row wrap", style: { gap: "8px" } },
+          h("span", { class: "chip" }, n.label), h("span", { style: { overflowWrap: "anywhere" } }, n.title)))) :
+        h("p", { class: "hint" }, `No unposted clips scoring ${ap.min_score}+ right now.`));
   }
   function scheduledList() {
     if (!sched.length) return null;
@@ -206,6 +234,7 @@ export async function render(page) {
       h("div", { class: "section-title" }, h("span", null, "Growth tracker"),
         h("label", { class: "row muted" }, "Sort", h("select", { class: "select sm", style: { width: "160px" }, onchange: (e) => { sort = e.target.value; drawTracker(); } }, h("option", { value: "clip" }, "By clip"), h("option", { value: "views", selected: sort === "views" }, "Best performers")))),
       ytRow(),
+      autopostPanel(),
       scheduledList(),
       h("p", { class: "muted" }, "Log each Short you post. Rows are stored in clips/sources/tracker.csv."),
       Object.keys(per).length ? h("div", { class: "stat-grid" }, Object.entries(per).map(([k, s]) => stat(k, s))) : null,

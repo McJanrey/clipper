@@ -342,6 +342,9 @@ def sync(tracker_dir, clips):
             v = by_id.get(_video_id(row.get("posted_url")))
             if v:
                 row.update(views=str(v["views"]), likes=str(v["likes"]))
+                # a scheduled Short reports its upload time until it goes public; keep the later (real) time
+                if v.get("at") and v["at"] > (row.get("posted_at") or ""):
+                    row.update(posted_at=v["at"], posted_date=v["date"])
                 if analytics_error is None:
                     row["subs_gained"] = str(subs.get(v["id"], 0))
                 matched.append({"clip_file": row["clip_file"], "id": v["id"], "title": v["title"], "score": 1.0,
