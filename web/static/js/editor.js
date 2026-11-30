@@ -12,7 +12,7 @@ export async function render(page, pid, fname) {
   try {
     [entry, project, options] = await Promise.all([api(`/api/clips/${P}/${encodeURIComponent(fname)}`), api(`/api/projects/${P}`), api("/api/options")]);
   } catch (e) { clear(page).append(h("a", { class: "back", href: `#/project/${P}` }, icon("left"), "Project"), errorState(e.message, () => render(clear(page), pid, fname))); return; }
-  try { tr = await api(`/api/clip/${P}/transcript`); } catch { tr = null; }
+  try { tr = await api(`/api/clip/${P}/transcript?clip=${encodeURIComponent(fname)}`); } catch { tr = null; }
 
   const spec = entry.spec || {};
   const cleanups = [];

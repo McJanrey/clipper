@@ -173,6 +173,8 @@ class Harness:
         d.probe = lambda p: 100.0
         d.tail = lambda src, dst, dur, secs: _touch(dst)
         d.concat = lambda a, b, dst: _touch(dst, b"c")
+        self.spans = []
+        d.span = lambda src, dst, start, dur: self.spans.append((src, start, dur)) or _touch(dst)
         d.free_gb = lambda p: self.free
         d.process = self._process
         d.package = None
@@ -224,6 +226,11 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(m.sessions[sid]["clip_count"], 1)
         pdir = m.project_dir(m.sessions[sid])
         self.assertTrue(os.path.exists(os.path.join(pdir, "01_score80_x.mp4")))
+        # source span kept (clip 1010-1040 +/- 20 s) so the clip can be reframed after the raw chunk is gone
+        e = json.load(open(os.path.join(pdir, "clips.json")))[0]
+        self.assertEqual(e["span"], {"file": "01_score80_x.span.mp4", "words": "01_score80_x.span.json", "t0": 990.0, "t1": 1060.0})
+        self.assertEqual(h.spans[0][1:], (990.0, 70.0))
+        self.assertTrue(os.path.exists(os.path.join(pdir, "01_score80_x.span.mp4")))
         h.live.clear()
         h.tick()
         self.assertEqual(m.sessions[sid]["state"], "live")  # one miss is a hiccup

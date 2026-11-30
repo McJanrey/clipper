@@ -407,12 +407,15 @@ def open_release():
 
 
 @app.get("/api/clip/{job_id}/transcript")
-def transcript(job_id: str):
+def transcript(job_id: str, clip: str = ""):
     outdir = _safe_under(JOBS_DIR, job_id)
     tj = outdir / "transcript.json" if outdir else None
     if tj and tj.exists():
         d = json.loads(tj.read_text(encoding="utf-8"))
         return {"duration": d.get("duration", 0), "words": d.get("words", [])}
+    sp = _span(outdir, _clip_entry(outdir, clip)[0]) if clip and outdir and outdir.is_dir() else None
+    if sp:  # live clip: words of its kept source span
+        return {"duration": sp[2], "words": sp[3]}
     return JSONResponse({"error": "no transcript for this job"}, status_code=404)
 
 
@@ -522,6 +525,20 @@ def _job_context(job_id: str):
     return outdir, data.get("words", []), float(data.get("duration", 0) or 0), source, meta, None
 
 
+def _span(outdir, entry):
+    """(path, t0, t1, words) of a live clip's kept source span, or None. Times are the clip's own time base."""
+    sp = (entry or {}).get("span") or {}
+    f = _safe_under(outdir, sp.get("file", "")) if outdir and sp.get("file") else None
+    if not f or not f.is_file():
+        return None
+    w = _safe_under(outdir, sp.get("words", ""))
+    try:
+        words = json.loads(w.read_text(encoding="utf-8")) if w and w.is_file() else []
+        return str(f), float(sp["t0"]), float(sp["t1"]), words
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def _next_index(clips) -> int:
     nums = [int(m.group(1)) for c in clips if (m := re.match(r"(\d+)_", c.get("file", "")))]
     return max(nums + [len(clips)]) + 1
@@ -544,9 +561,16 @@ def _finish_version(outdir, job_id, meta, clips, entry):
 
 
 def _render_version(outdir, job_id, meta, source, words, clip, opts, caption_style, title_on, nvenc,
-                    cuts=(), parent=None, version=1):
-    """Render `clip` as a NEW clip entry (originals are never overwritten)."""
+                    cuts=(), parent=None, version=1, shift=0.0):
+    """Render `clip` as a NEW clip entry (originals are never overwritten). `shift` = where `source`
+    starts in the clip's time base (live span files); the saved entry keeps the original times."""
     from clipper.render import render_all
+    orig = clip
+    if shift:
+        sh = lambda a, b: (a - shift, b - shift)  # noqa: E731
+        clip = {**clip, "start": clip["start"] - shift, "end": clip["end"] - shift}
+        words = [{**w, "start": w["start"] - shift, "end": w["end"] - shift} for w in words]
+        cuts = [sh(a, b) for a, b in cuts]
     cj = outdir / "clips.json"
     clips = json.loads(cj.read_text(encoding="utf-8")) if cj.exists() else []
     index = _next_index(clips)
@@ -561,7 +585,7 @@ def _render_version(outdir, job_id, meta, source, words, clip, opts, caption_sty
                 suffix=f"_v{version}" if version > 1 else "")
     except Exception as e:  # noqa: BLE001
         return JSONResponse({"error": f"render failed: {e}"}, status_code=500)
-    entry = {**clip, "file": res["file"], "files": res["files"], "srt": res["srt"], "base": res["base"],
+    entry = {**orig, "file": res["file"], "files": res["files"], "srt": res["srt"], "base": res["base"],
              "duration": round(res["duration"], 2), "reframe_used": res["reframe_used"],
              "caption_style": caption_style, "version": version}
     if parent:
@@ -645,13 +669,22 @@ def clip_edit(job_id: str, fname: str, req: ClipEditReq):
     corrections, transcript cuts (remove words/ranges), template/aspect/reframe/style/brand
     changes and hook text."""
     outdir, tw, dur, source, meta, err = _job_context(job_id)
-    if err:
-        return err
+    shift = 0.0
+    if err:  # live clips have no job transcript/source; use the clip's kept source span instead
+        od = _safe_under(JOBS_DIR, job_id)
+        sp = _span(od, _clip_entry(od, fname)[0]) if od and od.is_dir() else None
+        if not sp:
+            return err
+        outdir, (source, shift, dur, tw) = od, sp
+        try:
+            meta = json.loads((od / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
     entry, _ = _clip_entry(outdir, fname)
     if not entry:
         return JSONResponse({"error": "clip not found"}, status_code=404)
     spec = _load_spec(outdir, entry)
-    start = max(0.0, float(req.start if req.start is not None else spec.get("start", entry["start"])))
+    start = max(shift, float(req.start if req.start is not None else spec.get("start", entry["start"])))
     end = float(req.end if req.end is not None else spec.get("end", entry["end"]))
     if dur:
         end = min(end, dur)
@@ -711,13 +744,14 @@ def clip_edit(job_id: str, fname: str, req: ClipEditReq):
     else:
         title_on, title = bool(spec.get("show_title", True)), entry.get("title", "")
     clip = {k: v for k, v in entry.items()
-            if k in ("score", "hook", "flow", "value", "trend", "score_reason", "scores_estimated", "source")}
+            if k in ("score", "hook", "flow", "value", "trend", "score_reason", "scores_estimated", "source",
+                     "span", "session", "chunk")}
     clip.update({"start": start, "end": end, "title": title or entry.get("title", "clip"),
                  "reason": "edited from " + entry["file"]})
     ver = int(entry.get("version", 1)) + 1
     out = _render_version(outdir, job_id, meta, source, words, clip, opts,
                           req.caption_style or spec.get("caption_style", "karaoke"), title_on,
-                          req.nvenc, cuts=cuts, parent=entry.get("base"), version=ver)
+                          req.nvenc, cuts=cuts, parent=entry.get("base"), version=ver, shift=shift)
     if isinstance(out, dict):  # remember corrected words so the next edit keeps them
         sp = _load_spec(outdir, out)
         sp["words"] = [w for w in words if w["end"] > start and w["start"] < end]
@@ -730,6 +764,9 @@ def _clip_source(outdir: Path, entry: dict, spec: dict):
     URL/file jobs keep the downloaded file path in source.txt; live clips come from the session's
     recorded chunk (only present when 'keep raw' is on)."""
     start = float(spec.get("start", entry.get("start", 0)))
+    sp = _span(outdir, entry)
+    if sp:
+        return sp[0], max(0.0, start - sp[1]), ""
     sf = outdir / "source.txt"
     if sf.is_file():
         src = sf.read_text(encoding="utf-8").strip()
@@ -748,7 +785,7 @@ def _clip_source(outdir: Path, entry: dict, spec: dict):
             return None, 0, "The live recording for this clip is not available."
         if raw and raw.is_file():
             return str(raw), max(0.0, off), ""
-        return None, 0, "The raw recording was deleted after clipping. Turn on Keep the raw recording in Settings to reframe live clips."
+        return None, 0, "This clip was made before live clips kept their source footage, so it cannot be reframed."
     return None, 0, "No source footage is stored for this clip."
 
 

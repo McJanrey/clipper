@@ -170,6 +170,13 @@ def concat_ts(tail, chunk, dst):
     return _ff(["-i", f"concat:{tail}|{chunk}", "-c", "copy", dst])
 
 
+def cut_span(src, dst, start, dur):
+    """Full-quality copy of [start, start+dur] so a live clip can be reframed after its chunk is deleted.
+    Re-encoded (not stream-copied) so the span starts exactly at `start`, not at the previous keyframe."""
+    return _ff(["-ss", f"{start:.3f}", "-i", src, "-t", f"{dur:.3f}", "-c:v", "libx264", "-preset", "veryfast",
+                "-crf", "18", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", dst])
+
+
 def free_gb(path):
     p = path
     while not os.path.exists(p) and os.path.dirname(p) != p:
@@ -185,6 +192,7 @@ class Deps:
     probe = staticmethod(probe_duration)
     tail = staticmethod(extract_tail)
     concat = staticmethod(concat_ts)
+    span = staticmethod(cut_span)
     free_gb = staticmethod(free_gb)
     process = None   # (spec) -> {ok, outdir, clips}; set by the server (uses the GPU lock)
     package = None   # (channel, project_id, projdir, entry, link) -> dict of extra clip fields
@@ -530,7 +538,7 @@ class Manager:
             for p in made:
                 self._rm(p)
             return
-        added = self._merge(s, ch, c, res, proc_epoch)
+        added = self._merge(s, ch, c, res, proc_epoch, src)
         self._set_chunk(sid, name, status="done", clips=added)
         if prev and prev.get("tail"):
             self._rm(os.path.join(raw, prev["tail"]))
@@ -549,9 +557,30 @@ class Manager:
         titles = [e.get("title", "") for e in T.load_json(os.path.join(self.project_dir(s), "clips.json"), [])]
         return {"context": ctx, "avoid_titles": [t for t in titles if t][-30:]}
 
-    def _merge(self, s, ch, c, res, proc_epoch):
+    SPAN_PAD = 20.0
+
+    def _keep_span(self, src, pdir, e, words):
+        """Save the clip's source footage (+/- SPAN_PAD s) and its words next to the clip, in the
+        chunk's time base, so the editor can preview, reframe and re-render it later."""
+        base = e.get("base") or os.path.splitext(e.get("file", ""))[0]
+        if not base:
+            return
+        t0, t1 = max(0.0, float(e["start"]) - self.SPAN_PAD), float(e["end"]) + self.SPAN_PAD
+        sp = {"file": base + ".span.mp4", "words": base + ".span.json", "t0": round(t0, 3), "t1": round(t1, 3)}
+        try:
+            ok = self.d.span(src, os.path.join(pdir, sp["file"]), t0, t1 - t0)
+        except Exception:  # noqa: BLE001 - a missing span only disables editing, never loses the clip
+            ok = False
+        if not ok:
+            self._rm(os.path.join(pdir, sp["file"]))
+            return
+        T.save_json(os.path.join(pdir, sp["words"]), [w for w in words if w.get("end", 0) > t0 and w.get("start", 0) < t1])
+        e["span"] = sp
+
+    def _merge(self, s, ch, c, res, proc_epoch, src=None):
         """Move a chunk job's clips into the session project; dedupe against earlier chunks."""
         pdir, jdir = self.project_dir(s), res["outdir"]
+        words = (T.load_json(os.path.join(jdir, "transcript.json"), {}) or {}).get("words", []) if src else []
         clips = T.load_json(os.path.join(pdir, "clips.json"), [])
         base = proc_epoch - (s["t0"] or proc_epoch)
         new = []
@@ -576,6 +605,8 @@ class Manager:
                     e[k] = tag + e[k][len(f"{old:02d}_"):]
             e["files"] = {a: tag + f[len(f"{old:02d}_"):] for a, f in (e.get("files") or {}).items()}
             e.update(chunk=c["name"], session=s["id"])
+            if src:
+                self._keep_span(src, pdir, e, words)
             if self.d.package:
                 try:
                     e.update(self.d.package(ch, s["project_id"], pdir, e, link))

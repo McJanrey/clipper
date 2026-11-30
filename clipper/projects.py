@@ -125,6 +125,8 @@ def clip_files(pdir, entry):
     base = entry.get("base") or (os.path.splitext(entry["file"])[0] if entry.get("file") else "")
     if base:
         names |= {base + ".srt", base + ".youtube.txt", base + ".edit.json", base + ".src.mp4", base + ".src.mp4.key"}
+        # live clips keep their source span; re-rendered versions point at the original's span and must not delete it
+        names |= {f for f in (entry.get("span") or {}).values() if isinstance(f, str) and f.startswith(base + ".")}
     return [p for p in (_inside(pdir, n) for n in sorted(names)) if p and os.path.isfile(p)]
 
 
@@ -158,7 +160,7 @@ def build_zip(pdir, dest):
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED) as z:
         for e in load_clips(pdir):
             for p in clip_files(pdir, e):
-                if p.endswith((".edit.json", ".jpg", ".src.mp4", ".key")):
+                if p.endswith((".edit.json", ".jpg", ".src.mp4", ".key", ".span.mp4", ".span.json")):
                     continue
                 z.write(p, os.path.basename(p))
                 n += 1
