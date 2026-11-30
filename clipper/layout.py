@@ -5,6 +5,8 @@ ASPECTS = {"9:16": (1080, 1920), "1:1": (1080, 1080), "16:9": (1920, 1080)}
 ASPECT_TAG = {"9:16": "9x16", "1:1": "1x1", "16:9": "16x9"}
 REFRAMES = ("auto", "center", "split")
 POSITIONS = ("top", "middle", "bottom")
+MANUAL = "manual"  # not in REFRAMES: the Home/Settings pickers only offer auto-picked modes
+MAX_PATH_POINTS = 50
 
 
 def _even(n):
@@ -105,6 +107,68 @@ def lerp_expr(keys, var="t"):
         seg = f"{v0:.1f}+({v1 - v0:.1f})*({var}-{t0:.3f})/{dt:.3f}"
         expr = f"if(lt({var},{t1:.3f}),{seg},{expr})"
     return expr
+
+
+# ---------- manual reframe (user keyframes) ----------
+
+def clean_crop_path(points, dur=None):
+    """Validate user keyframes [{t,x,y,zoom}] -> sorted clean list, or None if nothing usable.
+    x,y = crop-window centre as 0-1 fractions of the source; zoom 1-2 (2 = half-size window);
+    t = seconds from clip start (clamped to [0, dur] when dur is known). At most 50 points."""
+    if not isinstance(points, (list, tuple)):
+        return None
+    out = []
+    for p in points[:MAX_PATH_POINTS]:
+        try:
+            t, x, y, z = (float(p[k]) for k in ("t", "x", "y", "zoom"))
+        except (TypeError, KeyError, ValueError):
+            continue
+        if any(v != v or v in (math.inf, -math.inf) for v in (t, x, y, z)):
+            continue
+        t = max(0.0, t if dur is None else min(t, float(dur)))
+        out.append({"t": round(t, 3), "x": min(1.0, max(0.0, x)), "y": min(1.0, max(0.0, y)),
+                    "zoom": min(2.0, max(1.0, z))})
+    out.sort(key=lambda q: q["t"])
+    return out or None
+
+
+def eased_expr(keys, var="t"):
+    """ffmpeg expression through (t, v) keys: ease-in-out between neighbours, held before the
+    first and after the last. One key -> a constant."""
+    if len(keys) == 1:
+        return f"{keys[0][1]:.5f}"
+    expr = f"{keys[-1][1]:.5f}"
+    for (t0, v0), (t1, v1) in reversed(list(zip(keys, keys[1:]))):
+        dt = max(t1 - t0, 1e-3)
+        u = f"max(0,{var}-{t0:.3f})/{dt:.3f}"
+        expr = f"if(lt({var},{t1:.3f}),{v0:.5f}+({v1 - v0:.5f})*(1-cos(PI*{u}))/2,{expr})"
+    return expr
+
+
+def manual_crop(sw, sh, aspect, path):
+    """(filter, ow, oh) for a manual path: crop window of the aspect, shrunk by zoom, centred on
+    (x,y) and kept inside the frame, then scaled to the output size. Returns the statement
+    body (no labels). Static zooms use a plain crop; changing zooms scale the frame per
+    frame (crop w/h cannot change over time) then crop a fixed window."""
+    ow, oh = ASPECTS[aspect]
+    cw0, ch0 = crop_size(sw, sh, aspect)
+    col = lambda k: [(p["t"], p[k]) for p in path]  # noqa: E731
+    cx, cy, zs = eased_expr(col("x")), eased_expr(col("y")), {p["zoom"] for p in path}
+    if len(zs) == 1:
+        z = zs.pop()
+        w, h = min(sw, _even(cw0 / z)), min(sh, _even(ch0 / z))
+        if len(path) == 1:
+            x = int(min(max(0, path[0]["x"] * sw - w / 2), sw - w)) // 2 * 2
+            y = int(min(max(0, path[0]["y"] * sh - h / 2), sh - h)) // 2 * 2
+            return f"crop={w}:{h}:{x}:{y},scale={ow}:{oh}:flags=lanczos"
+        x = f"max(0,min({sw - w},({cx})*{sw}-{w / 2}))"
+        y = f"max(0,min({sh - h},({cy})*{sh}-{h / 2}))"
+        return f"crop={w}:{h}:'{x}':'{y}',scale={ow}:{oh}:flags=lanczos"
+    z = eased_expr(col("zoom"))
+    x = f"st(0,2*trunc({sw}*({z})/2));max(0,min(ld(0)-{cw0},({cx})*ld(0)-{cw0 / 2}))"
+    y = f"st(0,2*trunc({sh}*({z})/2));max(0,min(ld(0)-{ch0},({cy})*ld(0)-{ch0 / 2}))"
+    return (f"scale=w='2*trunc({sw}*({z})/2)':h='2*trunc({sh}*({z})/2)':eval=frame:flags=bilinear,"
+            f"crop={cw0}:{ch0}:'{x}':'{y}',scale={ow}:{oh}:flags=lanczos")
 
 
 # ---------- split screen ----------

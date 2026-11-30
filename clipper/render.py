@@ -35,7 +35,7 @@ def file_name(base, aspect, primary):
     return f"{base}.mp4" if aspect == primary else f"{base}_{L.ASPECT_TAG[aspect]}.mp4"
 
 
-def video_chain(aspect, sw, sh, reframe, path_keys, cam, game):
+def video_chain(aspect, sw, sh, reframe, path_keys, cam, game, crop_path=None):
     """Filter statements ending in label [v0] for one aspect. Pure string building."""
     ow, oh = L.ASPECTS[aspect]
     if reframe == "split" and cam and aspect != "16:9":
@@ -49,6 +49,8 @@ def video_chain(aspect, sw, sh, reframe, path_keys, cam, game):
             f"[sb]crop={gw}:{gh}:{gx}:{gy},scale={ow}:{bot_h}:flags=lanczos[sbt]",
             "[st][sbt]vstack=inputs=2[v0]",
         ]
+    if reframe == L.MANUAL and crop_path:
+        return [f"[0:v]{L.manual_crop(sw, sh, aspect, crop_path)}[v0]"]
     cw, ch = L.crop_size(sw, sh, aspect)
     if cw >= sw and ch >= sh:
         return [f"[0:v]scale={ow}:{oh}:flags=lanczos[v0]"]
@@ -96,13 +98,16 @@ def logo_chain(brand, aspect, vin, vout):
 def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
                caption_style="karaoke", aspects=("9:16",), reframe="auto",
                cam_box=None, game_box=None, style=None, brand=None, brand_dir=None,
-               silence_ms=0, remove_fillers=False, cuts=(), suffix="", spec_extra=None):
+               silence_ms=0, remove_fillers=False, cuts=(), suffix="", spec_extra=None, crop_path=None):
     """Render one clip in every requested aspect. Returns
     {files:{aspect:name}, file, srt, duration, reframe_used, base}."""
     os.makedirs(out_dir, exist_ok=True)
     start, end = float(clip["start"]), float(clip["end"])
     aspects = [a for a in PRIMARY_ORDER if a in (aspects or ["9:16"])] or ["9:16"]
-    reframe = reframe if reframe in L.REFRAMES else "auto"
+    reframe = reframe if reframe in L.REFRAMES + (L.MANUAL,) else "auto"
+    crop_path = L.clean_crop_path(crop_path, float(clip["end"]) - float(clip["start"]))
+    if reframe == L.MANUAL and not crop_path:
+        reframe = "center"
     sw, sh, has_audio = probe(os.path.abspath(video))
 
     inr = [w for w in words if w["end"] > start and w["start"] < end]
@@ -138,6 +143,8 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
             print(f"[reframe] tracking failed ({e}), centre crop", flush=True)
     if reframe == "split" and not cam:
         reframe_used = "center"
+    if reframe == L.MANUAL:
+        reframe_used = L.MANUAL
 
     base = f"{index:02d}_score{int(clip.get('score', 0))}_{_slug(clip.get('title', 'clip'))}{suffix}"
     primary = aspects[0]
@@ -159,7 +166,7 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
         with open(os.path.join(out_dir, ass_name), "w", encoding="utf-8") as f:
             f.write(build_ass(rw, 0.0, out_dur, title=clip.get("title") if title else None,
                               preset=caption_style, aspect=aspect, style=style, brand=brand))
-        st = video_chain(aspect, sw, sh, reframe_used, keys, cam, game)
+        st = video_chain(aspect, sw, sh, reframe_used, keys, cam, game, crop_path)
         st[-1] = st[-1].replace("[v0]", "[v1]")
         cst, vl, al = cut_chain(keep, dur, has_audio)
         st += cst
@@ -172,7 +179,13 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
         cmd = ["ffmpeg", "-y", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", os.path.abspath(video)]
         if logo:
             cmd += ["-i", logo]
-        cmd += ["-filter_complex", ";".join(st), "-map", vlabel]
+        graph = ";".join(st)
+        if len(graph) > 6000:  # long keyframe expressions: keep under the Windows command-line limit
+            with open(os.path.join(out_dir, "graph.txt"), "w", encoding="utf-8") as gf:
+                gf.write(graph)
+            cmd += ["-/filter_complex", "graph.txt", "-map", vlabel]
+        else:
+            cmd += ["-filter_complex", graph, "-map", vlabel]
         if al:
             cmd += ["-map", al]
         cmd += venc + ["-c:a", "aac", "-b:a", "160k", "-pix_fmt", "yuv420p", "-r", "30",
@@ -181,6 +194,8 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
         # cwd=out_dir so the subtitles filter sees the .ass without a Windows colon path
         r = subprocess.run(cmd, cwd=out_dir, capture_output=True, text=True)
         os.remove(os.path.join(out_dir, ass_name))
+        if os.path.exists(os.path.join(out_dir, "graph.txt")):
+            os.remove(os.path.join(out_dir, "graph.txt"))
         if r.returncode != 0:
             raise RuntimeError(r.stderr[-600:])
         files[aspect] = name
@@ -198,6 +213,7 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
             "cuts": [list(c) for c in cuts], "silence_ms": silence_ms,
             "remove_fillers": bool(remove_fillers), "caption_style": caption_style,
             "aspects": aspects, "reframe": reframe, "cam_box": cam_box, "game_box": game_box,
+            "crop_path": crop_path,
             "style": style or {}, "show_title": bool(title), **(spec_extra or {})}
     with open(os.path.join(out_dir, base + ".edit.json"), "w", encoding="utf-8") as f:
         json.dump(spec, f)

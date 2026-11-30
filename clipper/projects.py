@@ -124,7 +124,7 @@ def clip_files(pdir, entry):
             names |= {f, stem + ".jpg"}
     base = entry.get("base") or (os.path.splitext(entry["file"])[0] if entry.get("file") else "")
     if base:
-        names |= {base + ".srt", base + ".youtube.txt", base + ".edit.json"}
+        names |= {base + ".srt", base + ".youtube.txt", base + ".edit.json", base + ".src.mp4", base + ".src.mp4.key"}
     return [p for p in (_inside(pdir, n) for n in sorted(names)) if p and os.path.isfile(p)]
 
 
@@ -158,7 +158,7 @@ def build_zip(pdir, dest):
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_STORED) as z:
         for e in load_clips(pdir):
             for p in clip_files(pdir, e):
-                if p.endswith(".edit.json") or p.endswith(".jpg"):
+                if p.endswith((".edit.json", ".jpg", ".src.mp4", ".key")):
                     continue
                 z.write(p, os.path.basename(p))
                 n += 1

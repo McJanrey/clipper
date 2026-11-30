@@ -309,6 +309,26 @@ details.adv .adv-body { padding-top: 12px; display: grid; gap: 16px; }
 .pos-grid button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 .camedit { position: relative; aspect-ratio: 16 / 9; background: #1a1b1e center / cover no-repeat; border-radius: 8px; border: 1px solid var(--line-2); cursor: crosshair; overflow: hidden; touch-action: none; }
 .camedit .box { position: absolute; border: 2px solid var(--accent); background: var(--accent-soft); }
+.ed.live { grid-template-columns: minmax(0, 460px) minmax(0, 1fr); }
+.lp-stage { position: relative; width: 100%; max-height: 64vh; margin: 0 auto; background: #000; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); touch-action: none; user-select: none; container-type: normal; }
+.lp-video { position: absolute; max-width: none; background: #000; pointer-events: none; }
+.lp-crop { position: absolute; border: 2px solid var(--accent); box-shadow: 0 0 0 9999px rgba(0, 0, 0, .62); cursor: move; touch-action: none; border-radius: 2px; }
+.lp-crop.fixed { border-style: dashed; cursor: grab; }
+.lp-capwin { position: absolute; pointer-events: none; overflow: hidden; }
+.lp-line { position: absolute; text-align: center; line-height: 1.1; }
+.lp-box { position: absolute; border: 2px solid var(--accent); background: var(--accent-soft); cursor: move; touch-action: none; }
+.lp-box.game { border-color: #6cb8ff; background: rgba(108, 184, 255, .14); }
+.lp-box.auto { border-style: dashed; }
+.lp-box.game.auto { pointer-events: none; }
+.lp-box.cam { z-index: 2; }
+.lp-tag { position: absolute; left: 4px; top: 2px; font-size: 11px; line-height: 14px; color: var(--t1); background: rgba(0, 0, 0, .6); padding: 0 4px; border-radius: 3px; pointer-events: none; }
+.lp-box .rs { position: absolute; right: -2px; bottom: -2px; width: 18px; height: 18px; background: var(--accent); border-radius: 3px 0 2px 0; cursor: nwse-resize; }
+.lp-box.game .rs { background: #6cb8ff; }
+.lp-tl { position: relative; height: 40px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; margin: 0 8px; touch-action: none; cursor: pointer; }
+.lp-head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--t1); pointer-events: none; }
+.lp-pts { position: absolute; inset: 0; }
+.lp-pt { position: absolute; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; padding: 0; border: 2px solid var(--accent); background: var(--bg); border-radius: 50%; cursor: ew-resize; touch-action: none; }
+.lp-pt[aria-pressed="true"] { background: var(--accent); }
 .vers { display: grid; gap: 4px; }
 .ver-row { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px; border-radius: 8px; border: 1px solid transparent; background: none; text-align: left; cursor: pointer; width: 100%; }
 .ver-row:hover { background: rgba(255, 255, 255, .05); }
@@ -362,7 +382,7 @@ td .input { height: 32px; font-size: 13px; }
   .topbar { padding: 8px 20px; }
   .nav a { width: 40px; justify-content: center; padding: 0; } .nav .dot { position: absolute; top: 8px; right: 8px; }
   .page { padding: 20px 20px 48px; }
-  .ed { grid-template-columns: minmax(0, 1fr); } .player-wrap { position: static; }
+  .ed, .ed.live { grid-template-columns: minmax(0, 1fr); } .player-wrap { position: static; }
   .proj-head { grid-template-columns: 120px minmax(0, 1fr); } .proj-head > :last-child { grid-column: 1 / -1; }
   .cols-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .brand-grid { grid-template-columns: minmax(0, 1fr); } .brand-grid .logo-stage { order: -1; max-width: 140px; }
@@ -397,7 +417,7 @@ td .input { height: 32px; font-size: 13px; }
   .ed-bar, .savebar { bottom: 64px; }
   .seg { max-width: 100%; overflow-x: auto; } .page-head .actions { width: 100%; }
 }
-@media (max-width: 360px) { .nav a { font-size: 10px; } .pgrid, .cgrid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 360px) { .seg button { padding: 0 4px; font-size: 12px; } .nav a { font-size: 10px; } .pgrid, .cgrid { grid-template-columns: minmax(0, 1fr); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; } }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 

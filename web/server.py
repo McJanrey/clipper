@@ -147,7 +147,7 @@ def _decorate(c: dict) -> dict:
     return c
 
 
-def _clean_opts(aspects, reframe, cam_box, game_box, style, silence_ms, remove_fillers, dflt):
+def _clean_opts(aspects, reframe, cam_box, game_box, style, silence_ms, remove_fillers, dflt, crop_path=None, dur=None):
     """Merge request options over saved defaults and clamp everything."""
     asp = [a for a in (aspects or dflt["aspects"]) if a in LAY.ASPECTS]
     st = {}
@@ -174,8 +174,11 @@ def _clean_opts(aspects, reframe, cam_box, game_box, style, silence_ms, remove_f
         sil = max(0, min(5000, int(silence_ms if silence_ms is not None else dflt["silence_ms"])))
     except (TypeError, ValueError):
         sil = 0
-    return {"aspects": list(dict.fromkeys(asp)) or ["9:16"],
-            "reframe": reframe if reframe in LAY.REFRAMES else dflt["reframe"],
+    path = LAY.clean_crop_path(crop_path, dur)
+    if reframe == LAY.MANUAL:
+        reframe = LAY.MANUAL if path else "center"
+    return {"aspects": list(dict.fromkeys(asp)) or ["9:16"], "crop_path": path,
+            "reframe": reframe if reframe in LAY.REFRAMES + (LAY.MANUAL,) else dflt["reframe"],
             "cam_box": LAY.clamp_box(cam_box) if cam_box else None,
             "game_box": LAY.clamp_box(game_box) if game_box else None,
             "style": st, "silence_ms": sil,
@@ -552,7 +555,7 @@ def _render_version(outdir, job_id, meta, source, words, clip, opts, caption_sty
             res = render_all(
                 source, words, clip, str(outdir), index, nvenc=nvenc, title=title_on,
                 caption_style=caption_style, aspects=opts["aspects"], reframe=opts["reframe"],
-                cam_box=opts["cam_box"], game_box=opts["game_box"], style=opts["style"],
+                cam_box=opts["cam_box"], game_box=opts["game_box"], crop_path=opts["crop_path"], style=opts["style"],
                 brand=BRAND.load(str(SETTINGS_DIR))["brand"], brand_dir=str(SETTINGS_DIR),
                 silence_ms=opts["silence_ms"], remove_fillers=opts["remove_fillers"], cuts=cuts,
                 suffix=f"_v{version}" if version > 1 else "")
@@ -602,6 +605,7 @@ class ClipEditReq(BaseModel):
     reframe: str | None = None
     cam_box: dict | None = None
     game_box: dict | None = None
+    crop_path: list[dict] | None = None  # manual reframe keyframes [{t,x,y,zoom}]
     style: dict | None = None
     silence_ms: int | None = None
     remove_fillers: bool | None = None
@@ -701,7 +705,7 @@ def clip_edit(job_id: str, fname: str, req: ClipEditReq):
         req.style if req.style is not None else spec.get("style"),
         req.silence_ms if req.silence_ms is not None else spec.get("silence_ms", 0),
         req.remove_fillers if req.remove_fillers is not None else spec.get("remove_fillers", False),
-        dflt)
+        dflt, crop_path=req.crop_path if req.crop_path is not None else spec.get("crop_path"), dur=end - start)
     if req.title is not None:
         title_on, title = bool(req.title.strip()), req.title.strip()[:80]
     else:
@@ -719,6 +723,67 @@ def clip_edit(job_id: str, fname: str, req: ClipEditReq):
         sp["words"] = [w for w in words if w["end"] > start and w["start"] < end]
         (outdir / (out["base"] + ".edit.json")).write_text(json.dumps(sp), encoding="utf-8")
     return out
+
+
+def _clip_source(outdir: Path, entry: dict, spec: dict):
+    """(path, offset_s, note): the raw footage a clip was cut from and where the clip starts in it.
+    URL/file jobs keep the downloaded file path in source.txt; live clips come from the session's
+    recorded chunk (only present when 'keep raw' is on)."""
+    start = float(spec.get("start", entry.get("start", 0)))
+    sf = outdir / "source.txt"
+    if sf.is_file():
+        src = sf.read_text(encoding="utf-8").strip()
+        if os.path.isfile(src):
+            return src, start, ""
+        return None, 0, "The source video was moved or deleted."
+    sid, chunk = entry.get("session"), entry.get("chunk")
+    if sid and chunk and entry.get("abs_start") is not None:
+        sdir = _safe_under(TWITCH_DIR / "sessions", sid)
+        raw = sdir / "raw" / os.path.basename(chunk) if sdir else None
+        try:
+            ses = json.loads((sdir / "session.json").read_text(encoding="utf-8"))
+            c = next(c for c in ses["chunks"] if c["name"] == chunk)
+            off = float(entry["abs_start"]) - (float(c["epoch"]) - float(ses["t0"])) + (start - float(entry["start"]))
+        except (OSError, ValueError, KeyError, StopIteration, TypeError):
+            return None, 0, "The live recording for this clip is not available."
+        if raw and raw.is_file():
+            return str(raw), max(0.0, off), ""
+        return None, 0, "The raw recording was deleted after clipping. Turn on Keep the raw recording in Settings to reframe live clips."
+    return None, 0, "No source footage is stored for this clip."
+
+
+@app.get("/api/clips/{job_id}/{fname}/source")
+def clip_source(job_id: str, fname: str, pad: float = 20.0):
+    """A small browser-playable proxy of the clip's SOURCE footage (clip span +/- pad seconds)
+    for the editor's live preview. Cached next to the clip; never touches the original."""
+    outdir = _safe_under(JOBS_DIR, job_id)
+    if not outdir or not outdir.is_dir():
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    entry, _ = _clip_entry(outdir, fname)
+    if not entry:
+        return JSONResponse({"error": "clip not found"}, status_code=404)
+    spec = _load_spec(outdir, entry)
+    src, off, note = _clip_source(outdir, entry, spec)
+    if not src:
+        return {"available": False, "note": note}
+    dur = float(spec.get("end", entry.get("end", 0))) - float(spec.get("start", entry.get("start", 0)))
+    pad = max(0.0, min(30.0, pad))
+    p0 = max(0.0, off - pad)
+    name = f"{entry.get('base') or os.path.splitext(entry['file'])[0]}.src.mp4"
+    out = outdir / name
+    key = f"{os.path.getmtime(src):.0f}:{os.path.getsize(src)}:{p0:.2f}:{dur + 2 * pad:.2f}"
+    kf = outdir / (name + ".key")
+    if not (out.is_file() and kf.is_file() and kf.read_text() == key):
+        tmp = outdir / ("tmp_" + name)
+        r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{p0:.3f}", "-t", f"{dur + 2 * pad:.3f}", "-i", src,
+                            "-vf", "scale=-2:480", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-g", "15",
+                            "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(tmp)],
+                           capture_output=True, text=True, creationflags=NO_WINDOW)
+        if r.returncode != 0:
+            return {"available": False, "note": "The source footage could not be read."}
+        os.replace(tmp, out)
+        kf.write_text(key)
+    return {"available": True, "url": f"/clips/{job_id}/{name}", "t0": off - p0, "dur": dur}
 
 
 @app.delete("/api/clips/{job_id}/{fname}")
