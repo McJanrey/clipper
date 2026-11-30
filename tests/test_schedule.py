@@ -287,3 +287,13 @@ class Endpoints(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_schedule_json_is_not_a_source_profile(tmp_path):
+    """schedule.json sits beside the profiles; listing sources must not choke on it."""
+    import json as _json
+    from clipper import sources as S
+    (tmp_path / "schedule.json").write_text(_json.dumps([{"clip_file": "a/b.mp4"}]), encoding="utf-8")
+    (tmp_path / "other.json").write_text("[1, 2]", encoding="utf-8")
+    assert S.list_profiles(str(tmp_path)) == []
+    assert not S.valid_slug("schedule")

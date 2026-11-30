@@ -20,7 +20,7 @@ TITLE_MAX = 100
 DESC_MAX = 5000
 SHORTS_TAG = " #Shorts"
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-RESERVED = {"tracker", "web"}
+RESERVED = {"tracker", "web", "schedule"}  # schedule.json (YouTube schedule log) lives beside the profiles
 LOCK = threading.RLock()
 
 DEFAULT_CREDIT = "Clip from {name}, full video: {link}"
@@ -177,6 +177,8 @@ def get_profile(d, slug):
     try:
         with open(_path(d, slug), encoding="utf-8") as f:
             p = json.load(f)
+        if not isinstance(p, dict):  # some other .json in the folder, not a profile
+            return None
         p["slug"] = slug
         return p
     except (OSError, ValueError):
