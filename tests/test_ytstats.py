@@ -135,6 +135,15 @@ class Sync(Base):
         self.use(Fake([video(1, "Big Win", views=900)]))
         self.assertEqual(len(Y.sync(self.d, self.clips())["matched"]), 1)
 
+    def test_posted_row_updates_by_id_when_clip_is_deleted(self):
+        S._ensure_tracker_row(self.d, "gone/01.mp4", "twitch-x")
+        S.update_tracker_row(self.d, {"clip_file": "gone/01.mp4", "source": "twitch-x",
+                                      "posted_url": f"https://youtube.com/shorts/{vid(1)}", "views": "0"})
+        self.use(Fake([video(1, "Renamed On YouTube", views=62, likes=3)]))
+        r = Y.sync(self.d, [])  # the clip file no longer exists, so no title match is possible
+        self.assertEqual([m["clip_file"] for m in r["matched"]], ["gone/01.mp4"])
+        self.assertEqual(S.load_tracker(self.d)[0]["views"], "62")
+
     def test_analytics_failure_keeps_views_and_likes(self):
         S._ensure_tracker_row(self.d, "j1/01.mp4", "creator")
         S.update_tracker_row(self.d, {"clip_file": "j1/01.mp4", "source": "creator", "subs_gained": "3"})

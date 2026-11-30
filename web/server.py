@@ -1140,7 +1140,9 @@ def batch_status(batch_id: str):
 
 @app.get("/api/tracker")
 def tracker_get():
-    rows = SRC.load_tracker(SOURCES_DIR)
+    # a deleted project's clips stay in tracker.csv; hide the ones never posted (posted rows keep their stats)
+    rows = [r for r in SRC.load_tracker(SOURCES_DIR)
+            if r.get("posted_url") or (JOBS_DIR / r.get("clip_file", "")).is_file()]
     profiles = {p["slug"]: p for p in SRC.list_profiles(SOURCES_DIR)}
     return {"rows": rows, "stats": SRC.tracker_stats(rows, profiles)}
 

@@ -334,9 +334,22 @@ def sync(tracker_dir, clips):
             analytics_error = str(e)
     pairs = match_titles(shorts, clips)
     matched, conflicts = [], []
+    by_id = {s["id"]: s for s in shorts}
     with SRC.LOCK:
         rows = SRC.load_tracker(tracker_dir)
+        # rows that already know their Short update by video id, even when the clip file is gone
+        for row in rows:
+            v = by_id.get(_video_id(row.get("posted_url")))
+            if v:
+                row.update(views=str(v["views"]), likes=str(v["likes"]))
+                if analytics_error is None:
+                    row["subs_gained"] = str(subs.get(v["id"], 0))
+                matched.append({"clip_file": row["clip_file"], "id": v["id"], "title": v["title"], "score": 1.0,
+                                "views": v["views"], "likes": v["likes"], "subs_gained": row.get("subs_gained", "")})
+        known = {m["id"] for m in matched}
         for s, c, score in pairs:
+            if s["id"] in known:
+                continue
             row = next((r for r in rows if r["clip_file"] == c["clip_file"]), None)
             if row and row.get("posted_url") and _video_id(row["posted_url"]) != s["id"]:
                 conflicts.append({"clip_file": c["clip_file"], "id": s["id"], "title": s["title"], "posted_url": row["posted_url"]})
