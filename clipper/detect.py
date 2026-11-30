@@ -3,7 +3,7 @@
 Speech clips come from the LLM reading the transcript (great for podcasts/IRL).
 Action clips come from loudness spikes in the audio (great for gaming/hype with
 little speech). The two are merged, de-overlapped, and ranked together."""
-from .pick import dedupe_titles, judge_clip, pick_clips, title_for
+from .pick import dedupe_titles, is_ad_read, judge_clip, pick_clips, title_for
 from .scoring import calibrate, flat_scores
 from .signals import energy_peaks
 
@@ -134,7 +134,8 @@ def detect_clips(video, wav, words, duration, model="llama3.1:8b", n=40,
     print(f"[detect] {len(speech)} speech + {len(action)} action + {len(chat)} chat candidates")
 
     # merge, prefer higher score, drop overlaps, apply score threshold
-    allc = sorted(calibrate(speech + action + chat), key=lambda c: c["score"], reverse=True)
+    allc = [c for c in speech + action + chat if not is_ad_read(_snippet(words, c["start"], c["end"]))]
+    allc = sorted(calibrate(allc), key=lambda c: c["score"], reverse=True)
     kept = []
     for c in allc:
         if c["score"] < min_score:

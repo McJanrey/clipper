@@ -78,6 +78,8 @@ Rules for each clip:
 - Length between {min_s} and {max_s} seconds.
 - Pick moments with emotion, controversy, a surprising claim, a story, a hot take,
   a useful tip, or a funny line. Skip filler, intros, and rambling.
+- NEVER pick an ad: sponsor reads, promo codes, or the creator plugging their own product,
+  service, merch or app.
 
 Also grade each clip 0-100 on: hook (how strong the first 3 seconds grab), flow (pacing,
 self-contained story arc), value (insight, laugh or emotion delivered), trend (fit with
@@ -346,6 +348,19 @@ def _llm_json(prompt, model, temperature, num_ctx=2048, timeout=120):
     )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(json.loads(r.read()).get("response", "{}"))
+
+
+# Sponsor reads and the creator's own product plugs make dead Shorts (MJ 2026-11-30: a Caleb
+# Hammer "personal loans, best rates" plug got picked). 2+ phrase hits = an ad.
+AD_PHRASES = re.compile(
+    r"promo code|use code|discount code|coupon|link (?:is )?(?:in|down) (?:the |my )?(?:description|bio)|link below"
+    r"|sponsor|brought to you by|free trial|sign up|best rates?|personal loans?|\bapr\b|financial services"
+    r"|(?:\d+|percent) off|dot com|\.com\b|check (?:them|it) out|get started|download (?:the|their|our) app"
+    r"|first month|limited time|merch|patreon|use my link")
+
+
+def is_ad_read(text):
+    return len(AD_PHRASES.findall(str(text or "").lower())) >= 2
 
 
 VAGUE = ("crazy", "wild moment", "hot take", "insane moment", "epic moment", "you suck")

@@ -202,3 +202,13 @@ def test_title_for_picks_best_candidate(monkeypatch):
     _capture(monkeypatch, {})  # LLM gave nothing: the old title stands in
     t = pick.title_for("m", "she has had 27 jobs in the last year and her partner pays", extra=["Wild Moment"])
     assert t == "Wild Moment"
+
+
+def test_ad_reads_are_detected():
+    plug = ("we're continuing to do that with the Caleb Hammer Financial Services. Listen, now you got "
+            "personal loans that you can get the best rates on forever")
+    assert pick.is_ad_read(plug)
+    assert pick.is_ad_read("this video is brought to you by NordVPN, use code CALEB")
+    assert not pick.is_ad_read("she has had 27 jobs in the last year and he pays for everything")
+    assert not pick.is_ad_read("you should check it out, the loan was a mistake")  # one hit is not an ad
+    assert not pick.is_ad_read("their approach in april was a sign of trouble")  # 'apr' only as a word
