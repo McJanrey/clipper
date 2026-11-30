@@ -213,6 +213,8 @@ def _update_stage(line: str, job: dict):
             job["total"] = int(m.group(1))
         st, pct = "Rendering clips", 60
     elif line.startswith("[render]"):
+        if ", 9:16," not in line and " failed" not in line:  # one line per aspect; count each clip once
+            return
         job["rendered"] += 1
         st = f"Rendering {job['rendered']}/{job['total']}"
         pct = min(95, 60 + int(35 * job["rendered"] / max(1, job["total"])))

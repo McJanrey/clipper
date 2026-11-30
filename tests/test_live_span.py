@@ -59,5 +59,16 @@ class LiveSpan(unittest.TestCase):
         self.assertNotIn("01_a.span.mp4", [os.path.basename(p) for p in PRJ.clip_files(str(self.d), v2)])
 
 
+class RenderCounter(unittest.TestCase):
+    def test_counts_each_clip_once_across_aspects(self):
+        from web.server import _update_stage
+        job = {"total": 0, "rendered": 0, "pct": 0, "stage": "", "events": []}
+        _update_stage("[pick] 2 clips selected:", job)
+        for a in ("9:16", "1:1", "16:9"):
+            _update_stage(f"[render] 01_x.mp4  (30.0s, {a}, auto)", job)
+        _update_stage("[render] clip 2 failed: boom", job)
+        self.assertEqual((job["rendered"], job["stage"]), (2, "Rendering 2/2"))
+
+
 if __name__ == "__main__":
     unittest.main()
