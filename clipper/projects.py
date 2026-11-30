@@ -59,6 +59,9 @@ def summary(base, pid):
     if not thumb and clips:
         f = clips[0].get("file", "")
         thumb = f"/clips/{pid}/{os.path.splitext(f)[0]}.jpg" if f else ""
+    if not thumb:  # failed/running YouTube jobs have no clips yet: use the video's own thumbnail
+        yt = re.search(r"(?:youtube\.com/(?:watch\?v=|shorts/|live/)|youtu\.be/)([\w-]{11})", m.get("source", ""))
+        thumb = f"https://i.ytimg.com/vi/{yt.group(1)}/hqdefault.jpg" if yt else ""
     return {"id": pid, "title": m.get("title") or pid, "source": m.get("source", ""),
             "thumbnail": thumb, "duration": m.get("duration", 0), "created": m.get("created", 0),
             "status": m.get("status", "unknown"), "clip_count": len(clips) or m.get("clip_count", 0),
