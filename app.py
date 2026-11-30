@@ -111,6 +111,8 @@ def main():
         sys.exit(1)
 
     import webview
+    # off by default in pywebview: clip/caption downloads did nothing. On = native "Save as" dialog.
+    webview.settings["ALLOW_DOWNLOADS"] = True
     webview.create_window(
         f"Clipper {VERSION}",
         f"http://127.0.0.1:{port}/",

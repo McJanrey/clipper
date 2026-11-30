@@ -400,3 +400,12 @@ td .input { height: 32px; font-size: 13px; }
 @media (max-width: 360px) { .nav a { font-size: 10px; } .pgrid, .cgrid { grid-template-columns: minmax(0, 1fr); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; } }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+
+/* clip viewer: big centred 9:16 player */
+dialog.viewer { border: 0; padding: 0; background: transparent; max-width: 100vw; max-height: 100vh; }
+dialog.viewer::backdrop { background: rgba(0, 0, 0, .82); }
+.viewer-box { display: grid; gap: 10px; justify-items: center; padding: 12px; }
+.viewer-video { height: min(82vh, 900px); max-width: calc(100vw - 24px); aspect-ratio: 9 / 16; object-fit: contain; background: #000; border-radius: 10px; }
+.viewer-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; width: min(calc(82vh * 9 / 16), calc(100vw - 24px)); min-width: 0; }
+.viewer-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+@media (max-width: 480px) { .viewer-video { height: auto; width: calc(100vw - 24px); } .viewer-bar { width: calc(100vw - 24px); } }

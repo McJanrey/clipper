@@ -68,6 +68,22 @@ export function scoreBars(c) {
       h("span", { class: "track" }, h("i", { style: { width: `${Math.max(0, Math.min(100, c[k] || 0))}%`, display: "block" } })))));
 }
 
+// Big centred player for one clip: sound on, native controls, full screen, Esc or click outside closes.
+function openViewer(pid, c) {
+  const v = h("video", { src: clipUrl(pid, c.file), controls: true, autoplay: true, playsinline: true, class: "viewer-video", "aria-label": c.title || "Clip" });
+  const close = () => { v.pause(); dlg.close(); dlg.remove(); };
+  const fs = h("button", { class: "btn sm", onclick: () => (v.requestFullscreen ? v.requestFullscreen() : null)?.catch?.(() => {}) }, icon("maximize"), "Full screen");
+  const dlg = h("dialog", { class: "viewer", "aria-label": c.title || "Clip viewer" },
+    h("div", { class: "viewer-box" }, v,
+      h("div", { class: "viewer-bar" }, h("strong", { class: "viewer-title" }, c.title || "Clip"),
+        h("div", { class: "row" }, fs, h("button", { class: "btn sm", onclick: close, "aria-label": "Close viewer" }, icon("x"), "Close")))));
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) close(); });
+  dlg.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
+  document.body.append(dlg);
+  dlg.showModal();
+  v.play().catch(() => { v.muted = true; v.play().catch(() => {}); });
+}
+
 export function clipCard(pid, fam, onChange) {
   const c = fam.latest;
   const media = h("div", { class: "media" });
@@ -104,6 +120,9 @@ export function clipCard(pid, fam, onChange) {
     vid && vid.play().catch(() => { if (vid) { vid.muted = true; vid.play().catch(() => {}); } });
   });
   media.addEventListener("mouseleave", () => { if (vid && (hoverPlay || vid.muted)) stop(); hoverPlay = false; });
+  // Clicking the video (not the play button) opens a big centred viewer with sound + full screen.
+  media.addEventListener("click", () => { stop(); openViewer(pid, c); });
+  media.style.cursor = "zoom-in";
   media.append(playBtn);
   const s = c.score || 0;
   if (s > 0) media.append(h("span", { class: `score num ${s >= 85 ? "hi" : ""}`, title: c.score_reason || "" }, String(s), h("small", null, "/100")));
