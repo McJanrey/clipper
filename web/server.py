@@ -33,6 +33,7 @@ from clipper import sources as SRC
 from clipper import brand as BRAND
 from clipper import cuts as CUTS
 from clipper import edits as EDITS
+from clipper import autoedit as AUTO
 from clipper import sfx as SFX
 from clipper import scoring as SCORING
 from clipper import layout as LAY
@@ -780,6 +781,41 @@ def clip_edit(job_id: str, fname: str, req: ClipEditReq):
         sp["words"] = [w for w in words if w["end"] > start and w["start"] < end]
         (outdir / (out["base"] + ".edit.json")).write_text(json.dumps(sp), encoding="utf-8")
     return out
+
+
+class AiEditReq(BaseModel):
+    density: str = "normal"  # light | normal | heavy
+
+
+@app.post("/api/clips/{job_id}/{fname}/ai-edit")
+def clip_ai_edit(job_id: str, fname: str, req: AiEditReq | None = None):
+    """Proposed zoom/sfx edits for a clip (source-time, like clip_edit stores them). Renders and saves nothing."""
+    outdir, tw, dur, source, meta, err = _job_context(job_id)
+    shift = 0.0
+    if err:  # live clip: same span fallback as clip_edit
+        od = _safe_under(JOBS_DIR, job_id)
+        sp = _span(od, _clip_entry(od, fname)[0]) if od and od.is_dir() else None
+        if not sp:
+            return err
+        outdir, (source, shift, dur, tw) = od, sp
+        try:
+            meta = json.loads((od / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
+    entry, _ = _clip_entry(outdir, fname)
+    if not entry:
+        return JSONResponse({"error": "clip not found"}, status_code=404)
+    spec = _load_spec(outdir, entry)
+    start = max(shift, float(spec.get("start", entry["start"])))
+    end = min(float(spec.get("end", entry["end"])), dur) if dur else float(spec.get("end", entry["end"]))
+    if end - start < 1.0:
+        return JSONResponse({"error": "clip is too short"}, status_code=400)
+    from clipper.pick import build_context
+    ctx = build_context(creator=meta.get("uploader", ""), title=meta.get("title", ""), title_label="Video title")
+    audio = AUTO.load_audio(source, start - shift, end - start)
+    peaks = AUTO.rms_peaks(audio, 16000, start) if audio is not None else []
+    return AUTO.propose(spec.get("words") or tw, start, end, spec.get("cuts", []),
+                        (req.density if req else "normal"), peaks, ctx)
 
 
 def _clip_source(outdir: Path, entry: dict, spec: dict):
