@@ -79,7 +79,7 @@ class ChatSignal(unittest.TestCase):
         moments = T.shift_peaks([{"time": 100.0, "strength": 1.0}])
         clips = [{"start": 80, "end": 110, "score": 70, "reason": "x"}, {"start": 300, "end": 330, "score": 70}]
         boost_by_chat(clips, moments)
-        self.assertEqual(clips[0]["score"], 85)
+        self.assertEqual(clips[0]["score"], 75)  # chat only nudges now (+5 at full strength)
         self.assertEqual(clips[1]["score"], 70)
         cc = _chat_clips(moments, [], 600, 18, 60)
         self.assertEqual(cc[0]["source"], "chat")

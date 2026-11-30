@@ -3,9 +3,16 @@
 Speech clips come from the LLM reading the transcript (great for podcasts/IRL).
 Action clips come from loudness spikes in the audio (great for gaming/hype with
 little speech). The two are merged, de-overlapped, and ranked together."""
-from .pick import pick_clips, title_for
+from .pick import judge_clip, pick_clips, title_for
 from .scoring import flat_scores
 from .signals import energy_peaks
+
+# Spikes alone don't say whether a moment is any good, so an unjudged (no-speech) spike
+# is capped at UNJUDGED_MAX: the loudest still clear the usual 72 bar, but never outrank
+# a clip the LLM actually judged higher. Spikes only nudge judged clips.
+UNJUDGED_MAX = 75
+SPIKE_NUDGE = 5
+JUDGE_LIMIT = 12  # LLM calls per chunk, strongest spikes first
 
 
 def _snippet(words, start, end):
@@ -29,8 +36,8 @@ def _action_clips(wav, words, duration, model, min_s, max_s):
         out.append({
             "start": start, "end": end,
             "energy": pk["energy"],
-            # energy 0..1 -> score ~40..95 so loud action competes with speech picks
-            **flat_scores(int(40 + 55 * pk["energy"]), "high-energy audio spike"),
+            # energy is relative to this chunk, so it only estimates: 40..UNJUDGED_MAX
+            **flat_scores(int(40 + (UNJUDGED_MAX - 40) * pk["energy"]), "high-energy audio spike"),
             "source": "action",
             "_snippet": _snippet(words, start, end),
             "_seed": i,
@@ -49,19 +56,37 @@ def _chat_clips(moments, words, duration, min_s, max_s):
         if end - start < min_s:
             continue
         out.append({
-            "start": start, "end": end,
-            **flat_scores(int(45 + 50 * m["strength"]), "chat spike"),
+            "start": start, "end": end, "energy": m["strength"],
+            **flat_scores(int(45 + (UNJUDGED_MAX - 45) * m["strength"]), "chat spike"),
             "source": "chat", "_snippet": _snippet(words, start, end), "_seed": 100 + i,
         })
     return out
 
 
-def boost_by_chat(clips, moments, bonus=15):
+def judge_spikes(cands, model, limit=JUDGE_LIMIT, judge=judge_clip):
+    """Let the LLM score the strongest spike candidates from their transcript. A judged
+    clip takes the LLM's score + a small spike nudge; the rest keep their capped estimate."""
+    for c in sorted(cands, key=lambda c: c.get("energy", 0), reverse=True)[:limit]:
+        j = judge(model, c.get("_snippet", ""))
+        if not j:
+            continue
+        nudge = int(round(SPIKE_NUDGE * c.get("energy", 0)))
+        spike = c.get("reason") or "spike"
+        c.update(j)
+        c["score"] = min(100, j["score"] + nudge)
+        c["reason"] = (j.get("reason") or spike)
+        if not c.get("title"):
+            c.pop("title", None)
+    return cands
+
+
+def boost_by_chat(clips, moments, bonus=SPIKE_NUDGE):
     """Chat burst inside a candidate's span (moment window, shifted back) lifts its score."""
     for c in clips:
         for m in moments:
             if c["start"] <= m["win_end"] and c["end"] >= m["win_start"]:
-                c["score"] = min(100, c["score"] + int(round(bonus * m["strength"])))
+                cap = UNJUDGED_MAX if c.get("scores_estimated") else 100
+                c["score"] = min(cap, max(c["score"], c["score"] + int(round(bonus * m["strength"]))))
                 c["reason"] = ((c.get("reason") or "") + " + chat spike").strip(" +")
                 break
     return clips
@@ -97,10 +122,10 @@ def detect_clips(video, wav, words, duration, model="llama3.1:8b", n=40,
         c["source"] = "speech"
 
     action = _action_clips(wav, words, duration, model, min_s, max_s)
-    chat = []
+    chat = _chat_clips(chat_moments, words, duration, min_s, max_s) if chat_moments else []
+    judge_spikes(action + chat, model)
     if chat_moments:
         boost_by_chat(speech + action, chat_moments)
-        chat = _chat_clips(chat_moments, words, duration, min_s, max_s)
 
     print(f"[detect] {len(speech)} speech + {len(action)} action + {len(chat)} chat candidates")
 

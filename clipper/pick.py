@@ -197,6 +197,46 @@ def title_for(model, snippet: str, seed: int = 0, temperature: float = 0.6) -> s
         return HYPE_TITLES[seed % len(HYPE_TITLES)]
 
 
+def judge_clip(model, snippet: str, temperature: float = 0.3):
+    """Score an action/chat candidate from what is said in it, on the same rubric as speech
+    picks. Returns a dict with title, reason and parse_scores() fields, or None when there
+    is too little speech to judge or the model fails."""
+    snippet = (snippet or "").strip()
+    if len(snippet.split()) < 5:
+        return None
+    prompt = (
+        "This moment from a stream had a spike in audio or chat. Judge it as a YouTube Short "
+        "from what is said. Be strict: most moments are 40-70, only rare ones pass 85. "
+        'Return JSON only: {"title":"<punchy 3-6 word hook>","reason":"<what happens, one '
+        'sentence>","score":<0-100>,"hook":<0-100>,"flow":<0-100>,"value":<0-100>,'
+        '"trend":<0-100>,"why":"<one-line score rationale>"}\n\nTranscript:\n' + snippet[:1200]
+    )
+    payload = {
+        "model": model, "prompt": prompt, "stream": False, "format": "json",
+        "think": False, "options": {"temperature": temperature, "num_ctx": 2048},
+    }
+    try:
+        req = urllib.request.Request(
+            OLLAMA_URL, data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=120) as r:
+            raw = json.loads(json.loads(r.read()).get("response", "{}"))
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(raw, dict) or not _num_present(raw):
+        return None
+    out = parse_scores(raw)
+    out["title"] = str(raw.get("title", "")).strip()[:80]
+    out["reason"] = str(raw.get("reason", "")).strip()[:200]
+    return out
+
+
+def _num_present(raw):
+    """False when the model returned no usable score at all (then the clip stays unjudged)."""
+    return any(str(raw.get(k, "")).strip() for k in ("score", "hook", "flow", "value", "trend"))
+
+
 def summarize(model, text, temperature=0.4):
     """Return a list of short summary bullets for a transcript via Ollama."""
     prompt = (
