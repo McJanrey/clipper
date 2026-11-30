@@ -221,14 +221,6 @@ class RenderChains(unittest.TestCase):
 
 
 class Subject(unittest.TestCase):
-    def test_sticky_subject(self):
-        a, b = (300, 200, 100), (1200, 200, 110)
-        self.assertEqual(RF.pick_subject([a, b], a, 0), a)  # b only slightly bigger: stay
-        big = (1200, 200, 160)
-        self.assertEqual(RF.pick_subject([a, big], a, 0), big)  # clearly bigger: switch
-        self.assertIsNone(RF.pick_subject([], a, 0))
-        self.assertEqual(RF.pick_subject([b], a, 5), b)  # subject gone a while: switch
-
     def test_path_follows_and_holds(self):
         times = [i / 3 for i in range(30)]
         subj = [(500, 300, 80)] * 10 + [None] * 5 + [(1500, 300, 80)] * 15

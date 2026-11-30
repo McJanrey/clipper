@@ -32,8 +32,16 @@ class Speaker(unittest.TestCase):
         self.assertEqual({s[3] for s in RF.choose_speakers(ts, fr)}, {0})
 
     def test_single_face_and_empty_frames(self):
-        out = RF.choose_speakers([0, 0.1, 0.2], [{}, {3: (*A, 0.0)}, {}])
-        self.assertEqual((out[0], out[1][3], out[2]), (None, 3, None))
+        out = RF.choose_speakers([0, 0.1, 0.2, 2.0], [{}, {3: (*A, 0.0)}, {}, {}])
+        self.assertEqual((out[0], out[1][3], out[2][3], out[3]), (None, 3, 3, None))  # brief miss held
+
+    def test_lost_speaker_face_holds_then_lets_go(self):
+        ts, fr = frames("aaaa")
+        for i in range(12, 32):  # A's face not detected from 1.5 s on, B still visible and quiet
+            del fr[i][0]
+        ids = [s[3] for s in RF.choose_speakers(ts, fr)]
+        self.assertEqual(ids[12 + 8], 0)            # 1 s after losing A: still holding A's spot
+        self.assertEqual(ids[-1], 1)                # 2.5 s gone: A has left, go to B
 
     def test_speaker_change_is_a_cut_not_a_pan(self):
         ts, fr = frames("aaaabbbb")

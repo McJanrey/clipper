@@ -12,25 +12,6 @@ from . import layout
 
 SAMPLE_FPS = 8      # mouth motion needs more than a few frames a second
 SAMPLE_W = 640
-SWITCH_RATIO = 1.35  # a new face must be this much bigger to steal focus
-SWITCH_AFTER = 3     # ...or the current one must be missing this many samples
-
-
-def pick_subject(faces, prev, missing):
-    """Choose the tracked face. faces = [(cx, cy, size)], prev = last chosen or None.
-    Sticky: stay with the previous subject (nearest face) unless a clearly larger one
-    appears or the subject has been gone for SWITCH_AFTER samples."""
-    if not faces:
-        return None
-    biggest = max(faces, key=lambda f: f[2])
-    if prev is None:
-        return biggest
-    near = min(faces, key=lambda f: abs(f[0] - prev[0]))
-    if abs(near[0] - prev[0]) < prev[2] * 1.5 and biggest[2] < near[2] * SWITCH_RATIO:
-        return near
-    if biggest[2] >= prev[2] * SWITCH_RATIO or missing >= SWITCH_AFTER:
-        return biggest
-    return near if abs(near[0] - prev[0]) < prev[2] * 3 else biggest
 
 
 def track_to_targets(subjects, src_w, crop_w):
@@ -97,11 +78,6 @@ def sample_frames(video, start, dur, fps=SAMPLE_FPS, width=SAMPLE_W):
         p.wait()
 
 
-def _cascade():
-    import cv2
-    return cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-
-
 def _cascades():
     import cv2
     d = cv2.data.haarcascades
@@ -129,15 +105,21 @@ def _find_faces(gray, front, side):
 SPEAK_EMA = 0.35     # smoothing of per-face mouth activity
 SPEAK_LEAD = 1.4     # a new speaker's activity must be this many times the current one's...
 SPEAK_HOLD = 1.0     # ...for this many seconds before the frame cuts to them
+LOST_HOLD = 1.5      # speaker's face not detected (turned away, half out of shot): keep their spot this long
 
 
 def choose_speakers(times, frames):
     """frames[i] = {track_id: (cx, cy, size, mouth_activity)}. Returns subjects[i] =
     (cx, cy, size, track_id) of the active speaker, or None. Pure, so it is unit-tested."""
-    act, cur, lead_since, out = {}, None, None, []
+    act, cur, lead_since, out, seen = {}, None, None, [], {}  # seen: tid -> (t, face)
     for t, fr in zip(times, frames):
         for tid, f in fr.items():
             act[tid] = act.get(tid, f[3]) * (1 - SPEAK_EMA) + f[3] * SPEAK_EMA
+            seen[tid] = (t, f)
+        if cur is not None and cur not in fr and t - seen[cur][0] <= LOST_HOLD:
+            cx, cy, sz, _ = seen[cur][1]  # a missed detection is not a speaker change
+            out.append((cx, cy, sz, cur))
+            continue
         if not fr:
             out.append(None)
             continue
