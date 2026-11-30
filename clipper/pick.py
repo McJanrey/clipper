@@ -49,15 +49,16 @@ def ensure_ollama(timeout: int = 25) -> bool:
     return False
 
 # MJ 2026-11-30: a title is the hook that sells the clip to someone who never saw the video.
-# "Crazy on the Bus" / "You Suck" say nothing; name the situation and its most surprising detail.
-HOOK_RULE = (" TITLE = the on-screen hook that makes a stranger stop scrolling. It must say what the clip"
-             " is ABOUT: who + the situation + its most surprising concrete detail (a number, a claim,"
-             " a confession, what someone did). 5-10 words, understandable with zero context, open a"
-             " curiosity gap but never lie or spoil the payoff. Credit a name only with what the"
-             " transcript shows THAT person said or did; a host is not the guest, so when unsure use a role"
-             " (Guest, Couple, Caller, Chat). No vague labels (Crazy X, Wild Moment,"
-             " Hot Take) and no bare quotes like 'You Suck'. Good: 'Guest Spends $900 a Month on DoorDash"
-             " While Broke'. Bad: 'Crazy on the Bus'.")
+# "Crazy on the Bus" / "You Suck" say nothing. Style matched to Caleb Hammer's own TikToks (MJ sent 3).
+HOOK_RULE = (" TITLE = the hook that makes a stranger stop scrolling. Say what the clip is ABOUT in"
+             " plain words: who + the situation, judged. 3-7 words, makes sense with zero context. Put ONE"
+             " judgement or emotion word in CAPS (TERRIBLE, BARELY, NEVER, ZERO); the rest Title Case; '!' at"
+             " most once. Use a concrete detail (a number, a job, a habit) when it fits. Credit a name only with"
+             " what the transcript shows THAT person said or did; a host is not the guest, so when unsure use a"
+             " role (Her, His, Guest, Couple, Caller). No vague labels (Crazy X, Wild Moment, Hot Take), no bare"
+             " quotes. Good: 'Her Resume Is TERRIBLE!', 'Single Income Household BARELY Surviving'."
+             " Bad: 'Crazy on the Bus', 'You Suck'. These show the STYLE only: never reuse their words; every"
+             " fact in the title must come from this transcript.")
 
 RUBRIC = """SCORING RUBRIC for the overall "score" (be honest, not generous):
 - 90-100 = exceptional, would post today, rare (about 1 in 20 moments).
@@ -86,7 +87,7 @@ Titles: no swear words or slurs, not even censored.""" + HOOK_RULE + """
 """ + RUBRIC + """
 
 Return STRICT JSON only, no prose:
-{{"clips":[{{"start":<seconds float>,"end":<seconds float>,"title":"<5-10 word hook that says what happens>","reason":"<what happens, one sentence>","score":<0-100 overall viral potential>,"hook":<0-100>,"flow":<0-100>,"value":<0-100>,"trend":<0-100>,"why":"<one-line score rationale>"}}]}}
+{{"clips":[{{"start":<seconds float>,"end":<seconds float>,"title":"<3-7 word hook that says what happens>","reason":"<what happens, one sentence>","score":<0-100 overall viral potential>,"hook":<0-100>,"flow":<0-100>,"value":<0-100>,"trend":<0-100>,"why":"<one-line score rationale>"}}]}}
 """)
 
 
@@ -375,7 +376,7 @@ def judge_clip(model, snippet: str, temperature: float = 0.3, context: str = "")
     prompt = (
         "This moment from a stream had a spike in audio or chat. Judge it as a YouTube Short "
         "from what is said. Be strict." + HOOK_RULE + NO_SWEAR + "\n" + RUBRIC + _ctx_block(context) + "\n"
-        'Return JSON only: {"title":"<5-10 word hook that says what happens>","reason":"<what happens, one '
+        'Return JSON only: {"title":"<3-7 word hook that says what happens>","reason":"<what happens, one '
         'sentence>","score":<0-100>,"hook":<0-100>,"flow":<0-100>,"value":<0-100>,'
         '"trend":<0-100>,"why":"<one-line score rationale>"}\n\nTranscript:\n' + snippet[:1200]
     )
