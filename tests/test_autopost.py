@@ -83,6 +83,13 @@ class Families(unittest.TestCase):
         old, new = {**clip(1, 99), "created": 100}, {**clip(2, 85), "created": 500}
         self.assertEqual([c["clip_file"] for c in AP.pick([old, new], set(), 80, since=200)], ["p/02.mp4"])
 
+    def test_family_key_joins_rerenders_of_rerenders(self):
+        names = ["02_score95_her-parents-pay", "33_score95_her-parents-pay_v2",
+                 "67_score95_her-parents-pay_v3.mp4", "51_score94_her-parents-pay_v4"]
+        self.assertEqual({AP.family_key(n) for n in names}, {"her-parents-pay"})
+        self.assertNotEqual(AP.family_key("03_score94_no-work"), AP.family_key("02_score95_her-parents-pay"))
+        self.assertEqual(AP.family_key("odd name.mp4"), "odd name.mp4")
+
 
 if __name__ == "__main__":
     unittest.main()

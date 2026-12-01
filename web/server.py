@@ -1503,7 +1503,7 @@ def _autopost_candidates():
             if is_ad_read(" ".join(w.get("word", "") for w in words)):
                 continue
             out.append({"clip_file": f"{pid}/{c['file']}", "title": t, "score": c.get("score"),
-                        "family": f"{pid}/{c.get('parent') or c.get('base') or c['file']}", "version": c.get("version") or 1,
+                        "family": f"{pid}/{AP.family_key(c.get('base') or c['file'])}", "version": c.get("version") or 1,
                         "created": m.get("created") or 0, "uploader": m.get("uploader", ""),
                         "source": m.get("source_slug", "")})
     return out

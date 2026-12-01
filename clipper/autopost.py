@@ -18,6 +18,14 @@ DEFAULTS = {"enabled": False, "per_day": 3, "days_ahead": 2, "min_score": 80,
 # hours (ET) rotate by day so every slot gets posts; 4 sets x 3 = 12 different hours
 SLOT_SETS = ((9, 14, 19), (11, 16, 21), (8, 13, 18), (10, 15, 20))
 DAILY_UPLOADS = 5
+_FAMILY = re.compile(r"^\d+_score\d+_(.+?)(?:_v\d+)?(?:\.mp4)?$")
+
+
+def family_key(name):
+    """Clip file/base -> the clip every version descends from ('05_score92_x_v3' -> 'x').
+    By name, not parent link: a re-render of a re-render points at a parent that may be deleted."""
+    m = _FAMILY.match(name)
+    return m.group(1) if m else name
 LEAD = timedelta(minutes=30)      # never schedule closer than this to now
 GAP = timedelta(minutes=90)       # keep posts on one day apart
 
