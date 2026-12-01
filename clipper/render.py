@@ -132,11 +132,13 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
 
     # face track once (CPU), reused for every aspect
     track, divs, cam, reframe_used = None, [], cam_box and L.clamp_box(cam_box), "center"
+    shot_info = {}  # camera cuts + whether a top stat bar survives them
     game = game_box and L.clamp_box(game_box)
     if reframe in ("auto", "split"):
         try:
             from . import reframe as RF
-            times, subj, divs = RF.detect_track(os.path.abspath(video), start, dur, with_dividers=True)
+            times, subj, divs = RF.detect_track(os.path.abspath(video), start, dur, with_dividers=True,
+                                               extras=shot_info)
             ratio = RF.face_found_ratio(subj)
             if ratio >= 0.25:
                 track = (times, subj)
@@ -176,11 +178,13 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
             if divs and cw < sw:
                 comp = RF.composite_crop(track[1], divs, sw, sh, L.ASPECTS[aspect], cw, ch)
                 cw = comp["cw"]
-            keys = RF.build_path(track[0], track[1], sw, cw, comp["panels"] if comp else None)
+            keys = RF.build_path(track[0], track[1], sw, cw, comp["panels"] if comp else None,
+                                 shot_info.get("cuts", ()))
         ass_name = f"subs_{L.ASPECT_TAG[aspect]}.ass"
         with open(os.path.join(out_dir, ass_name), "w", encoding="utf-8") as f:
             f.write(build_ass(rw, 0.0, out_dur, title=clip.get("title") if title else None,
-                              preset=caption_style, aspect=aspect, style=style, brand=brand))
+                              preset=caption_style, aspect=aspect, style=style, brand=brand,
+                              band=bool(title and shot_info.get("overlay"))))
         st = video_chain(aspect, sw, sh, reframe_used, keys, cam, game, crop_path, comp)
         st[-1] = st[-1].replace("[v0]", "[v1]")
         cst, vl, al = cut_chain(keep, dur, has_audio)

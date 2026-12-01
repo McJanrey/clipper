@@ -32,10 +32,11 @@ def _segments(subjects):
     return segs
 
 
-def build_path(times, subjects, src_w, crop_w, panels=None):
+def build_path(times, subjects, src_w, crop_w, panels=None, cuts=()):
     """Crop-left-edge keyframes [(t, x)]: smoothed while one speaker holds the frame, a hard cut
     (keys one frame apart) when the speaker changes. `panels` ([(left, right)] source px, composite
-    sources) keeps each speaker's crop inside the panel their face is in."""
+    sources) keeps each speaker's crop inside the panel their face is in. `cuts` (camera-cut times)
+    put a speaker change that follows a camera cut exactly on the cut frame."""
     lo, hi = 0, max(0, src_w - crop_w)
     keys = []
     for a, b in _segments(subjects):
@@ -50,9 +51,12 @@ def build_path(times, subjects, src_w, crop_w, panels=None):
         xs = layout.smooth_path(ts, track_to_targets(subjects[a:b], src_w, crop_w), lo, hi,
                                 dead=crop_w * 0.08, vmax=src_w * 0.25, tau=0.45)
         seg = layout.simplify(ts, xs, tol=3.0)
+        cut = next((c for c in cuts if a and times[a - 1] < c <= times[a]), None)
+        if cut is not None:  # the source cut camera here: move with it, on its exact frame
+            seg = [(cut, seg[0][1])] + [k for k in seg[1:] if k[0] > cut]
         if keys:
-            # hold, then cut; across panels it must be a true cut (no frame mid-pan over the divider)
-            keys.append((max(keys[-1][0], seg[0][0] - (0.001 if panels else 0.04)), keys[-1][1]))
+            # hold, then cut; across panels or a camera cut it must be a true cut (no mid-pan frame)
+            keys.append((max(keys[-1][0], seg[0][0] - (0.001 if panels or cut is not None else 0.04)), keys[-1][1]))
         keys += seg
     return keys
 
@@ -184,11 +188,33 @@ SPEAK_HOLD = 1.0     # ...for this many seconds before the frame cuts to them
 LOST_HOLD = 1.5      # speaker's face not detected (turned away, half out of shot): keep their spot this long
 
 
-def choose_speakers(times, frames):
-    """frames[i] = {track_id: (cx, cy, size, mouth_activity)}. Returns subjects[i] =
-    (cx, cy, size, track_id) of the active speaker, or None. Pure, so it is unit-tested."""
-    act, cur, lead_since, out, seen = {}, None, None, [], {}  # seen: tid -> (t, face)
-    for t, fr in zip(times, frames):
+SHOT_LOOK = 1.0      # at a camera cut, frame whoever talks most in this many seconds of the new shot
+
+
+def _opening_speaker(times, frames, shots, i):
+    """Face in frames[i] that talks most early in its shot (lookahead: render is offline);
+    nobody talking = the biggest face, the shot's main subject."""
+    score = dict.fromkeys(frames[i], 0.0)
+    j = i
+    while j < len(times) and shots[j] == shots[i] and times[j] - times[i] <= SHOT_LOOK:
+        for tid, f in frames[j].items():
+            if tid in score:
+                score[tid] += f[3]
+        j += 1
+    return max(score, key=lambda k: (score[k] > 1e-6, score[k], frames[i][k][2]))
+
+
+def choose_speakers(times, frames, shots=None):
+    """frames[i] = {track_id: (cx, cy, size, mouth_activity)}; shots[i] = camera-shot index of
+    sample i (None: one shot). Returns subjects[i] = (cx, cy, size, track_id) of the active
+    speaker, or None. A camera cut drops the held speaker (its spot means nothing in the new
+    shot); a switch is backdated to when the new speaker took the lead, so the frame lands on
+    them as they start talking. Pure, so it is unit-tested."""
+    shots = shots or [0] * len(times)
+    act, cur, lead_i, out, seen = {}, None, None, [], {}  # seen: tid -> (t, face)
+    for i, (t, fr) in enumerate(zip(times, frames)):
+        if i and shots[i] != shots[i - 1]:
+            act, cur, lead_i, seen = {}, None, None, {}
         for tid, f in fr.items():
             act[tid] = act.get(tid, f[3]) * (1 - SPEAK_EMA) + f[3] * SPEAK_EMA
             seen[tid] = (t, f)
@@ -200,32 +226,94 @@ def choose_speakers(times, frames):
             out.append(None)
             continue
         best = max(fr, key=lambda k: act.get(k, 0))
-        if cur not in fr:  # first face, or the speaker left the shot
-            cur, lead_since = best, None
+        if cur is None:  # first face of the shot
+            cur, lead_i = _opening_speaker(times, frames, shots, i), None
+        elif cur not in fr:  # the speaker left the shot
+            cur, lead_i = best, None
         elif best != cur and act[best] > max(act.get(cur, 0), 1e-6) * SPEAK_LEAD:
-            lead_since = t if lead_since is None else lead_since
-            if t - lead_since >= SPEAK_HOLD:
-                cur, lead_since = best, None
+            lead_i = i if lead_i is None else lead_i
+            if t - times[lead_i] >= SPEAK_HOLD:
+                for j in range(lead_i, i):  # backdate the cut to when they took the lead
+                    if best in frames[j]:
+                        out[j] = (*frames[j][best][:3], best)
+                cur, lead_i = best, None
         else:
-            lead_since = None
+            lead_i = None
         cx, cy, sz, _ = fr[cur]
         out.append((cx, cy, sz, cur))
     return out
 
 
-def detect_track(video, start, dur, with_dividers=False):
+SCENE_THR = 0.3     # ffmpeg scene score that counts as a camera cut
+
+
+def scene_cuts(video, start, dur, thr=SCENE_THR):
+    """Camera-cut times (seconds from `start`, frame exact) via ffmpeg's scene score. [] on failure."""
+    import re
+    try:
+        r = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", video, "-an",
+             "-vf", f"scale=320:-2,select='gt(scene,{thr})',showinfo", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=max(60, dur * 4))
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return sorted(float(x) for x in re.findall(r"pts_time:([0-9.]+)", r.stderr))
+
+
+BAND_TOP, BAND_BOT = 0.02, 0.095   # source rows where shows put a title/stat bar ("Current Debt: $1,200")
+
+
+def overlay_across_cut(a, b):
+    """True when the top band holds graphics that stay put across a camera cut (a = last frame
+    before, b = first after): many pixels with real edges and the same value in both shots."""
+    h = a.shape[0]
+    ra, rb = a[int(h * BAND_TOP):int(h * BAND_BOT)].astype(np.int16), b[int(h * BAND_TOP):int(h * BAND_BOT)].astype(np.int16)
+    if not ra.size or np.abs(a.astype(np.int16) - b).mean() < 20:  # not a real cut
+        return False
+    edge = (np.abs(np.diff(ra, axis=1)) > 40) & (np.abs(np.diff(rb, axis=1)) > 40)
+    same = np.abs(ra - rb)[:, 1:] < 8
+    return float((edge & same).mean()) > 0.01
+
+
+def fill_shots(subjects, shots, centre):
+    """Samples with no face take the nearest face of the SAME shot (never a spot from another
+    camera); a shot with no face at all is centred. Fillers have size 0 so face_found_ratio
+    ignores them."""
+    out = list(subjects)
+    for k in sorted(set(shots)):
+        idx = [i for i, s in enumerate(shots) if s == k]
+        have = [i for i in idx if out[i] is not None]
+        for i in idx:
+            if out[i] is None:
+                if have:
+                    n = min(have, key=lambda j: abs(j - i))
+                    out[i] = (out[n][0], out[n][1], 0, out[n][3])
+                else:
+                    out[i] = (centre[0], centre[1], 0, ("shot", k))
+    return out
+
+
+def detect_track(video, start, dur, with_dividers=False, extras=None):
     """Return (times, subjects) (plus the divider x list when with_dividers) where subjects[i] = (cx, cy, size, track_id) in SOURCE px or None.
     Faces are linked across samples by position; mouth activity = change in the lower third of
-    the face between samples minus the face's overall change (head turns / camera moves)."""
+    the face between samples minus the face's overall change (head turns / camera moves).
+    Camera cuts in the source reset the tracks; `extras` (dict) gets 'cuts' (seconds) and
+    'overlay' (a top title/stat bar that survives cuts)."""
     import cv2
     front, side = _cascades()
-    times, frames = [], []
+    cuts = scene_cuts(video, start, dur)
+    times, frames, shots = [], [], []
     tracks, nxt, prev_gray = {}, 0, None  # tid -> (cx, cy, last sample index, hits), sample px
-    keep, kscale = [], 1.0
+    keep, kscale, shot, overlay, raw_prev, size = [], 1.0, 0, False, None, None
     for i, (t, gray, scale) in enumerate(sample_frames(video, start, dur)):
         if with_dividers and i % 4 == 0 and len(keep) < 60:
             keep.append(gray.copy())
             kscale = scale
+        size = (gray.shape[1] * scale, gray.shape[0] * scale)
+        if times and any(times[-1] < c <= t for c in cuts):  # new camera shot: old tracks mean nothing
+            shot, tracks, prev_gray = shot + 1, {}, None
+            overlay = overlay or overlay_across_cut(raw_prev, gray)
+        raw_prev = gray
         g = cv2.equalizeHist(gray)
         fr = {}
         for x, y, w, h in _find_faces(g, front, side):
@@ -249,16 +337,21 @@ def detect_track(video, start, dur, with_dividers=False):
         prev_gray = g
         times.append(t)
         frames.append(fr)
-    subj = choose_speakers(times, frames)
+        shots.append(shot)
+    subj = choose_speakers(times, frames, shots)
+    if size and any(s is not None for s in subj):
+        subj = fill_shots(subj, shots, (size[0] / 2, size[1] / 2))
+    if extras is not None:
+        extras.update(cuts=cuts, overlay=overlay)
     return (times, subj, find_dividers(keep, kscale)) if with_dividers else (times, subj)
 
 
 def face_found_ratio(subjects):
-    return sum(s is not None for s in subjects) / max(1, len(subjects))
+    return sum(s is not None and s[2] > 0 for s in subjects) / max(1, len(subjects))
 
 
 def median_face(subjects):
-    pts = [s for s in subjects if s is not None]
+    pts = [s for s in subjects if s is not None and s[2] > 0]
     if not pts:
         return None
     return tuple(float(np.median([p[i] for p in pts])) for i in range(3))  # (cx, cy, size); id dropped

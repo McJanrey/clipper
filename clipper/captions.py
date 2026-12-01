@@ -3,6 +3,8 @@ per-clip overrides (position / size / colours / words per line / uppercase) and 
 brand kit (font + colours) layered underneath."""
 from .layout import ASPECTS, caption_layout, hex_to_ass
 
+BAND_H = 0.1  # top band height (share of canvas); covers a source stat bar in source rows 2-9.5%
+
 
 def _fmt(t: float) -> str:
     if t < 0:
@@ -158,10 +160,11 @@ def _static(grp, clip_start, clip_end, p):
 
 def build_ass(words, clip_start: float, clip_end: float, title: str | None = None,
               preset: str = "karaoke", aspect: str = "9:16", style: dict | None = None,
-              brand: dict | None = None) -> str:
+              brand: dict | None = None, band: bool = False) -> str:
     """Return ASS text for one aspect canvas. `words` and the clip range must be on the
     same timeline (render remaps them after silence/filler cuts). Optional hook title is
-    boxed at the top for the whole clip."""
+    boxed at the top for the whole clip. `band` lays a full-width bar behind it that hides a
+    source's own top title/stat bar (it would peek out around the title box)."""
     if aspect not in ASPECTS:
         aspect = "9:16"
     p = resolve_style(preset, style, brand)
@@ -169,7 +172,12 @@ def build_ass(words, clip_start: float, clip_end: float, title: str | None = Non
     lines = []
     if title:
         head = _esc(title.strip(), True)
-        lines.append(f"Dialogue: 0,{_fmt(0)},{_fmt(clip_end - clip_start)},Hook,0,0,0,,{head}")
+        end = _fmt(clip_end - clip_start)
+        if band:
+            w, h = ASPECTS[aspect][0], int(ASPECTS[aspect][1] * BAND_H)
+            lines.append(f"Dialogue: 0,{_fmt(0)},{end},Hook,0,0,0,,"
+                         rf"{{\an7\pos(0,0)\bord0\shad0\1c&H202020&\p1}}m 0 0 l {w} 0 {w} {h} 0 {h}{{\p0}}")
+        lines.append(f"Dialogue: 1,{_fmt(0)},{end},Hook,0,0,0,,{head}")
     mode = p["mode"]
     for grp in _group(inrange, p["words"]):
         if mode == "sweep":
