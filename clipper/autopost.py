@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from . import sources as SRC
 
 DEFAULTS = {"enabled": False, "per_day": 3, "days_ahead": 2, "min_score": 80,
-            "since": 0}  # epoch: only projects created after this (keeps old test runs out); set on first enable
+            "since": 0, "exclude": []}  # exclude: channel logins never auto-posted (e.g. campaign clips for another account)  # epoch: only projects created after this (keeps old test runs out); set on first enable
 # hours (ET) rotate by day so every slot gets posts; 4 sets x 3 = 12 different hours
 SLOT_SETS = ((9, 14, 19), (11, 16, 21), (8, 13, 18), (10, 15, 20))
 DAILY_UPLOADS = 5
@@ -62,6 +62,8 @@ def clean(body, cur):
         out["per_day"] = max(1, min(3, int(body["per_day"])))
     if "min_score" in body:
         out["min_score"] = max(0, min(100, int(body["min_score"])))
+    if "exclude" in body:
+        out["exclude"] = sorted({str(x).strip().lower() for x in (body["exclude"] or []) if str(x).strip()})[:50]
     return out
 
 

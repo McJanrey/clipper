@@ -143,7 +143,7 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
 
     # face track once (CPU), reused for every aspect
     track, divs, cam, reframe_used = None, [], cam_box and L.clamp_box(cam_box), "center"
-    shot_info = {}  # camera cuts + whether a top stat bar survives them
+    shot_info = {"cam_box": cam} if (cam and reframe == "auto") else {}  # cuts, top stat bar, facecam on?
     game = game_box and L.clamp_box(game_box)
     if reframe in ("auto", "split"):
         try:
@@ -157,8 +157,8 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
                 print(f"[reframe] face found in {ratio:.0%} of samples", flush=True)
                 if divs:
                     print(f"[reframe] composite source, dividers at x={divs}", flush=True)
-                if reframe == "split" and not cam:
-                    mf = RF.median_face(subj)
+                mf = RF.median_face(subj)
+                if reframe_used == "split" and not cam:
                     if mf:
                         top_h, _ = L.split_heights(1920, 0.4)
                         cam = L.cam_box_around(mf, sw, sh, 1080, top_h)
@@ -166,7 +166,13 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
                 print("[reframe] no stable face, centre crop", flush=True)
         except Exception as e:  # noqa: BLE001 - tracking must never kill a render
             print(f"[reframe] tracking failed ({e}), centre crop", flush=True)
-    if reframe == "split" and not cam:
+    if reframe == "auto" and cam:  # channel facecam box: split only while the overlay is on screen
+        if shot_info.get("cam_on", 0) >= 0.5:
+            reframe_used = "split"
+            print(f"[reframe] facecam overlay on in {shot_info['cam_on']:.0%} of frames, split layout", flush=True)
+        else:
+            cam = None
+    if reframe_used == "split" and not cam:
         reframe_used = "center"
     if reframe == L.MANUAL:
         reframe_used = L.MANUAL

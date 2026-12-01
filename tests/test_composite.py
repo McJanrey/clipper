@@ -94,5 +94,25 @@ class Chain(unittest.TestCase):
 
 
 
+
+class Facecam(unittest.TestCase):
+    BOX = {"x": 0.0, "y": 0.13, "w": 0.2135, "h": 0.27}
+
+    def test_overlay_edge_found(self):
+        f = np.full((270, 480), 20, np.uint8)   # dark website
+        f[35:108, 0:102] = 90                    # brighter webcam box, top-left
+        self.assertTrue(RF.cam_edge_on(f, self.BOX))
+
+    def test_fullscreen_camera_has_no_edge(self):
+        rng = np.random.default_rng(3)
+        f = np.clip(rng.normal(80, 25, (270, 480)), 0, 255).astype(np.uint8)  # one continuous camera image
+        self.assertFalse(RF.cam_edge_on(f, self.BOX))
+
+    def test_right_side_box(self):
+        f = np.full((270, 480), 20, np.uint8)
+        f[35:108, 380:480] = 90
+        self.assertTrue(RF.cam_edge_on(f, {"x": 0.79, "y": 0.13, "w": 0.21, "h": 0.27}))
+
+
 if __name__ == "__main__":
     unittest.main()

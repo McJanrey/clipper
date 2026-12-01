@@ -293,6 +293,25 @@ def fill_shots(subjects, shots, centre):
     return out
 
 
+CAM_EDGE_MIN = 4.0     # facecam inner edge must beat this and 1.5x the nearby background
+
+
+def cam_edge_on(gray, box):
+    """True when the facecam box's inner vertical edge (the side facing the screen centre) is a sharp
+    line in this frame: the overlay is showing. Full-screen camera shots have no edge there."""
+    h, w = gray.shape
+    g = gray.astype(np.float32)
+    y0, y1 = int(box["y"] * h), int((box["y"] + box["h"]) * h)
+    left_side = box["x"] + box["w"] / 2 < 0.5
+    x = int((box["x"] + box["w"]) * w) if left_side else int(box["x"] * w)
+    step = 1 if left_side else -1
+    if not (4 <= x < w - 64) and left_side or not (64 <= x < w - 4) and not left_side or y1 - y0 < 8:
+        return False
+    edge = float(np.abs(g[y0:y1, x - 2] - g[y0:y1, x + 2]).mean())
+    base = float(np.mean([np.abs(g[y0:y1, x + step * d - 2] - g[y0:y1, x + step * d + 2]).mean() for d in range(15, 60, 9)]))
+    return edge > CAM_EDGE_MIN and edge > 1.5 * base + 4
+
+
 def detect_track(video, start, dur, with_dividers=False, extras=None):
     """Return (times, subjects) (plus the divider x list when with_dividers) where subjects[i] = (cx, cy, size, track_id) in SOURCE px or None.
     Faces are linked across samples by position; mouth activity = change in the lower third of
@@ -343,6 +362,8 @@ def detect_track(video, start, dur, with_dividers=False, extras=None):
         subj = fill_shots(subj, shots, (size[0] / 2, size[1] / 2))
     if extras is not None:
         extras.update(cuts=cuts, overlay=overlay)
+        if extras.get("cam_box") and keep:
+            extras["cam_on"] = sum(cam_edge_on(f, extras["cam_box"]) for f in keep) / len(keep)
     return (times, subj, find_dividers(keep, kscale)) if with_dividers else (times, subj)
 
 

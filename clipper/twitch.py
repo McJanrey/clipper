@@ -98,6 +98,8 @@ def validate_channel(data, base=None):
         "chunk_s": _num(data.get("chunk_s", b.get("chunk_s")), 60, 3600, 600, "chunk_s", errs),
         # reminder only, never blocks recording
         "permission": bool(data.get("permission", b.get("permission", False))),
+        # where this streamer's facecam overlay sits; auto reframe splits cam-on-top when it is on screen
+        "cam_box": LAY.clamp_box(data.get("cam_box", b.get("cam_box"))) if data.get("cam_box", b.get("cam_box")) else None,
         "notes": notes[:1000],
     }
     return clean, errs

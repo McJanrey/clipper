@@ -1290,7 +1290,7 @@ def _live_process(spec: dict) -> dict:
     req = ClipReq(
         source=spec["input"], clips=0, min_score=ch["min_score"], min_s=min_s, max_s=max_s,
         hard_cap=max_s if prof else 0, caption_style=ch["caption_style"], aspects=ch["aspects"],
-        reframe=ch["reframe"], prompt=(prof or {}).get("prompt") or None,
+        reframe=ch["reframe"], cam_box=ch.get("cam_box"), prompt=(prof or {}).get("prompt") or None,
         vid_title=f"[live] {spec['login']} {spec['chunk']}", chat_peaks=spec["peaks"],
         context=spec.get("context", ""), avoid_titles=spec.get("avoid_titles"),
         llm_model=os.environ.get("CLIPPER_LLM_MODEL", "llama3.1:8b"))
@@ -1537,6 +1537,7 @@ def _autopost_candidates():
     """Finished clips that may be scheduled: project done, permission gate passed, no swearing, no ad
     reads, and only the newest project of each source video (a re-clip replaces the old run)."""
     newest = {}
+    skip = set(AP.load(str(SOURCES_DIR)).get("exclude") or [])
     for meta in JOBS_DIR.glob("*/meta.json"):
         pid = meta.parent.name
         try:
@@ -1544,6 +1545,8 @@ def _autopost_candidates():
         except (OSError, ValueError):
             continue
         if not PRJ.valid_id(pid) or m.get("status") != "done" or _schedule_gate(pid):
+            continue
+        if (m.get("uploader") or "").lower() in skip:
             continue
         k = AP.source_key(m.get("source"))
         if k not in newest or (m.get("created") or 0) > (newest[k][1].get("created") or 0):
