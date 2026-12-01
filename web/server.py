@@ -44,6 +44,7 @@ from clipper import ytstats as YTS
 from clipper import drive as DR
 from clipper import updater as UPD
 from clipper import autopost as AP
+from clipper import overlays as OV
 from clipper.pick import has_profanity, is_ad_read
 from clipper.captions import TEMPLATE_NAMES, CAPTION_PRESETS
 
@@ -576,6 +577,9 @@ def _render_version(outdir, job_id, meta, source, words, clip, opts, caption_sty
     if shift:
         sh = lambda a, b: (a - shift, b - shift)  # noqa: E731
         clip = {**clip, "start": clip["start"] - shift, "end": clip["end"] - shift}
+        for k in ("stats", "bridges"):
+            if clip.get(k):
+                clip[k] = [{**c, "start": c["start"] - shift, "end": c.get("end", c["start"]) - shift} for c in clip[k]]
         words = [{**w, "start": w["start"] - shift, "end": w["end"] - shift} for w in words]
         cuts = [sh(a, b) for a, b in cuts]
         edits = [{**e, "t": e["t"] - shift} for e in edits if e["t"] >= shift]
@@ -590,7 +594,8 @@ def _render_version(outdir, job_id, meta, source, words, clip, opts, caption_sty
                 cam_box=opts["cam_box"], game_box=opts["game_box"], crop_path=opts["crop_path"], style=opts["style"],
                 brand=BRAND.load(str(SETTINGS_DIR))["brand"], brand_dir=str(SETTINGS_DIR),
                 silence_ms=opts["silence_ms"], remove_fillers=opts["remove_fillers"], cuts=cuts,
-                suffix=f"_v{version}" if version > 1 else "", edits=edits)
+                suffix=f"_v{version}" if version > 1 else "", edits=edits,
+                spec_extra={k: orig[k] for k in ("stats", "verdict", "bridges") if k in orig})  # save source-time cards
     except Exception as e:  # noqa: BLE001
         return JSONResponse({"error": f"render failed: {e}"}, status_code=500)
     entry = {**orig, "file": res["file"], "files": res["files"], "srt": res["srt"], "base": res["base"],
@@ -639,6 +644,8 @@ class ClipEditReq(BaseModel):
     game_box: dict | None = None
     crop_path: list[dict] | None = None  # manual reframe keyframes [{t,x,y,zoom}]
     edits: list[dict] | None = None  # zoom/sfx [{id,type,t(source s),dur,params}]; [] clears
+    show_stats: bool | None = None    # money stat pop-ups
+    show_verdict: bool | None = None  # "our verdict" end card
     style: dict | None = None
     silence_ms: int | None = None
     remove_fillers: bool | None = None
@@ -770,6 +777,18 @@ def clip_edit(job_id: str, fname: str, req: ClipEditReq):
                      "span", "session", "chunk")}
     clip.update({"start": start, "end": end, "title": title or entry.get("title", "clip"),
                  "reason": "edited from " + entry["file"]})
+    same_range = abs(start - float(spec.get("start", start))) < 0.05 and abs(end - float(spec.get("end", end))) < 0.05
+    for k in ("stats", "verdict", "bridges"):  # source-time commentary cards from the last version
+        if k in spec and (same_range or k == "bridges"):  # a new trim gets fresh stats + verdict
+            clip[k] = spec[k]
+    clip["show_stats"] = req.show_stats if req.show_stats is not None else spec.get("show_stats", True)
+    clip["show_verdict"] = req.show_verdict if req.show_verdict is not None else spec.get("show_verdict", True)
+    if (clip["show_stats"] and "stats" not in clip) or (clip["show_verdict"] and "verdict" not in clip):
+        try:
+            OV.enrich(clip, words, "llama3.1:8b", stats=clip["show_stats"], verdict=clip["show_verdict"])
+        except Exception:  # noqa: BLE001 - cards are optional
+            pass
+    cards = {k: clip[k] for k in ("stats", "verdict", "bridges") if k in clip}
     ver = int(entry.get("version", 1)) + 1
     edits = EDITS.clean_edits(req.edits if req.edits is not None else spec.get("edits"))
     out = _render_version(outdir, job_id, meta, source, words, clip, opts,
@@ -778,9 +797,49 @@ def clip_edit(job_id: str, fname: str, req: ClipEditReq):
     if isinstance(out, dict):  # remember corrected words so the next edit keeps them
         sp = _load_spec(outdir, out)
         sp["edits"] = edits  # source-time, not shifted
+        sp.update(cards)     # same for the commentary cards
         sp["words"] = [w for w in words if w["end"] > start and w["start"] < end]
         (outdir / (out["base"] + ".edit.json")).write_text(json.dumps(sp), encoding="utf-8")
     return out
+
+
+@app.post("/api/clips/{job_id}/{fname}/storyline")
+def clip_storyline(job_id: str, fname: str):
+    """New clip that tells a 3-beat story (setup, twist, payoff) from moments around this clip, joined
+    by narrator bridge captions. Needs the project's full transcript (not live clips)."""
+    outdir, tw, dur, source, meta, err = _job_context(job_id)
+    if err:
+        od = _safe_under(JOBS_DIR, job_id)
+        if od and (od / "meta.json").exists() and '"live"' in (od / "meta.json").read_text(encoding="utf-8"):
+            return JSONResponse({"error": "Storylines need the full video's transcript. This clip is from a live stream session."}, status_code=400)
+        return err
+    entry, _ = _clip_entry(outdir, fname)
+    if not entry:
+        return JSONResponse({"error": "clip not found"}, status_code=404)
+    story = OV.pick_story("llama3.1:8b", tw, float(entry["start"]), float(entry["end"]))
+    if not story:
+        return JSONResponse({"error": "Couldn't build a storyline around this clip. Try another clip."}, status_code=422)
+    segs = story["segments"]
+    start, end = segs[0][0], segs[-1][1]
+    gaps = [(segs[i][1], segs[i + 1][0]) for i in range(len(segs) - 1) if segs[i + 1][0] - segs[i][1] > 0.05]
+    clip = {k: v for k, v in entry.items() if k in ("score", "hook", "flow", "value", "trend", "score_reason",
+                                                    "scores_estimated", "source")}
+    clip.update({"start": start, "end": end, "title": story["title"], "reason": "storyline from " + entry["file"],
+                 "storyline": True,
+                 "bridges": [{"start": segs[i + 1][0], "end": segs[i + 1][0] + 0.1, "text": t}
+                             for i, t in enumerate(story["bridges"]) if t and i + 1 < len(segs)]})
+    try:
+        OV.enrich(clip, tw, "llama3.1:8b")  # stat cards said inside a gap are dropped at render
+    except Exception:  # noqa: BLE001
+        pass
+    spec = _load_spec(outdir, entry)
+    dflt = BRAND.load(str(SETTINGS_DIR))["defaults"]
+    rf = spec.get("reframe") if spec.get("reframe") != LAY.MANUAL else "auto"  # hand keyframes don't fit new beats
+    opts = _clean_opts(spec.get("aspects"), rf, spec.get("cam_box"), spec.get("game_box"),
+                       spec.get("style"), spec.get("silence_ms", 0), spec.get("remove_fillers", False), dflt,
+                       crop_path=None, dur=end - start)
+    return _render_version(outdir, job_id, meta, source, tw, clip, opts, spec.get("caption_style", "karaoke"),
+                           True, False, cuts=gaps)
 
 
 class AiEditReq(BaseModel):

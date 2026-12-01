@@ -123,6 +123,17 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
     keep = [(a - start, b - start) for a, b in keep_abs]
     out_dur = C.total(keep)
     rw = C.remap_words(inr, keep_abs)
+
+    def on_out(items):  # source-time cards -> output timeline; cards inside a cut are dropped
+        res = []
+        for it in items or []:
+            m = C.remap_words([{"start": it["start"], "end": it.get("end", it["start"] + 0.1), "word": ""}], keep_abs)
+            if m:
+                res.append({**it, "start": m[0]["start"], "end": m[0]["end"]})
+        return res
+    stats_out = on_out(clip.get("stats")) if clip.get("show_stats", True) else []
+    bridges_out = on_out(clip.get("bridges"))
+    verdict = clip.get("verdict") if clip.get("show_verdict", True) else None
     edits = E.clean_edits(edits)
     mapped = E.map_edits(edits, keep_abs, out_dur)
     zexpr = E.zoom_expr(mapped)
@@ -184,7 +195,8 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
         with open(os.path.join(out_dir, ass_name), "w", encoding="utf-8") as f:
             f.write(build_ass(rw, 0.0, out_dur, title=clip.get("title") if title else None,
                               preset=caption_style, aspect=aspect, style=style, brand=brand,
-                              band=bool(title and shot_info.get("overlay"))))
+                              band=bool(title and shot_info.get("overlay")),
+                              stats=stats_out, verdict=verdict, bridges=bridges_out))
         st = video_chain(aspect, sw, sh, reframe_used, keys, cam, game, crop_path, comp)
         st[-1] = st[-1].replace("[v0]", "[v1]")
         cst, vl, al = cut_chain(keep, dur, has_audio)
@@ -242,7 +254,9 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
             "remove_fillers": bool(remove_fillers), "caption_style": caption_style,
             "aspects": aspects, "reframe": reframe, "cam_box": cam_box, "game_box": game_box,
             "crop_path": crop_path, "edits": edits,
-            "style": style or {}, "show_title": bool(title), **(spec_extra or {})}
+            "style": style or {}, "show_title": bool(title),
+            **{k: clip[k] for k in ("stats", "verdict", "bridges", "show_stats", "show_verdict") if k in clip},
+            **(spec_extra or {})}
     with open(os.path.join(out_dir, base + ".edit.json"), "w", encoding="utf-8") as f:
         json.dump(spec, f)
     return {"files": files, "file": files[primary], "srt": base + ".srt", "duration": out_dur,

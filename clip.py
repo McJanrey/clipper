@@ -153,6 +153,14 @@ def main():
     for c in clips:
         print(f"  score {c['score']:>3}  {c['start']:>6.1f}-{c['end']:>6.1f}s  {c['title']}")
 
+    # our commentary cards (stat pop-ups + verdict); LLM-written, skipped quietly if Ollama fails
+    from clipper import overlays as OV
+    for c in clips:
+        try:
+            OV.enrich(c, words, args.llm_model)
+        except Exception as e:  # noqa: BLE001
+            print(f"[overlays] skipped: {e}")
+
     results = []
     for i, c in enumerate(clips, 1):
         try:
