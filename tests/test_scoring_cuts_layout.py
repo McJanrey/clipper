@@ -127,7 +127,20 @@ class Layout(unittest.TestCase):
         v = [100 + 5 * i for i in range(20)]
         self.assertEqual(len(layout.simplify(t, v)), 2)
         e = layout.lerp_expr([(0, 0), (1, 10), (2, 10)])
-        self.assertTrue(e.startswith("if(lt(t,1.000)"))
+        self.assertTrue(e.startswith("if(lt(t,"))
+
+    def test_expr_is_balanced_and_exact(self):
+        keys = [(i * 0.5, float((i * 37) % 200)) for i in range(600)]
+        e = layout.lerp_expr(keys)
+        depth = mx = 0
+        for ch in e:
+            depth += ch == "("
+            depth -= ch == ")"
+            mx = max(mx, depth)
+        self.assertLess(mx, 40)  # a flat chain would nest ~1200 deep
+        ev = lambda t: eval(e.replace("if(", "IF(").replace("lt(", "LT("), {"IF": lambda c, a, b: a if c else b, "LT": lambda a, b: a < b, "t": t})  # noqa: E731
+        for t, want in ((0.0, 0.0), (0.25, 18.5), (10.0, 140.0), (299.5, keys[-1][1]), (400.0, keys[-1][1])):
+            self.assertAlmostEqual(ev(t), want, places=1)
         self.assertEqual(layout.lerp_expr([(0, 5.0)]), "5.0")
         self.assertEqual(layout.lerp_expr([]), "0")
 

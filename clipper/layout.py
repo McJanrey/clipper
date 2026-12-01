@@ -101,12 +101,18 @@ def lerp_expr(keys, var="t"):
         return "0"
     if len(keys) == 1:
         return f"{keys[0][1]:.1f}"
-    expr = f"{keys[-1][1]:.1f}"
-    for (t0, v0), (t1, v1) in reversed(list(zip(keys, keys[1:]))):
+    pieces = []  # (upper time bound or None, expression) in time order; last piece holds the end value
+    for (t0, v0), (t1, v1) in zip(keys, keys[1:]):
         dt = max(t1 - t0, 1e-3)
-        seg = f"{v0:.1f}+({v1 - v0:.1f})*({var}-{t0:.3f})/{dt:.3f}"
-        expr = f"if(lt({var},{t1:.3f}),{seg},{expr})"
-    return expr
+        pieces.append((t1, f"{v0:.1f}+({v1 - v0:.1f})*({var}-{t0:.3f})/{dt:.3f}"))
+    pieces.append((None, f"{keys[-1][1]:.1f}"))
+
+    def tree(lo, hi):  # balanced if() tree: nesting depth ~log2(keys); a flat chain broke ffmpeg past ~300 keys
+        if lo == hi:
+            return pieces[lo][1]
+        mid = (lo + hi) // 2
+        return f"if(lt({var},{pieces[mid][0]:.3f}),{tree(lo, mid)},{tree(mid + 1, hi)})"
+    return tree(0, len(pieces) - 1)
 
 
 # ---------- manual reframe (user keyframes) ----------

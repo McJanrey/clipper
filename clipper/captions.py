@@ -221,7 +221,7 @@ def card_events(aspect, clip_len, stats=None, verdict=None, bridges=None):
         if not br.get("text") or s >= min(clip_len - 0.5, vstart - 0.8):
             continue
         txt = (rf"{{\an8\pos({w // 2},{int(h * 0.2)})\3c&H0000D6FF&\1c&H00101010&\bord{fs(16)}\shad0\i1\fad(120,160)}}"
-               rf"{{\fs{fs(56)}}}{_esc(br['text'], False)}")
+               rf"{{\fs{fs(74)}}}{_esc(br['text'], False)}")
         out.append(f"Dialogue: 3,{_fmt(s)},{_fmt(min(vstart, s + BRIDGE_S))},Hook,0,0,0,,{txt}")
     if verdict and verdict.get("verdict") and clip_len >= 8:
         s = clip_len - VERDICT_S
