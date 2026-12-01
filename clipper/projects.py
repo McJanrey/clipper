@@ -147,8 +147,11 @@ def delete_clip(pdir, fname):
     if i < 0:
         return None, "clip not found"
     entry = clips.pop(i)
+    # newer versions of a live clip re-render from the ORIGINAL's kept span: never delete one still in use
+    used = {os.path.basename(str((c.get("span") or {}).get(k, ""))) for c in clips for k in ("file", "words")} - {""}
     for p in clip_files(pdir, entry):
-        os.remove(p)
+        if os.path.basename(p) not in used:
+            os.remove(p)
     save_clips(pdir, clips)
     return entry, None
 
