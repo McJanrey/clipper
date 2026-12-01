@@ -143,9 +143,11 @@ def verdict_for(model, snippet, title=""):
     """{'verdict': 3-8 word blunt take, 'question': <=7 word pick-a-side question} or None."""
     if len((snippet or "").split()) < 8:
         return None
-    prompt = ("You host a channel that clips a money-audit show. Give YOUR blunt one-line verdict on this clip"
-              " (3-8 words, a judgement like \"She needs a budget, not a boyfriend\"), then one short question"
-              " that makes viewers pick a side in the comments (max 7 words, like \"Who's really at fault here?\")."
+    prompt = ("You host a Shorts channel that clips streamers and shows. Give YOUR blunt, playful one-line take"
+              " on what happens in this clip (3-8 words; a money show gets a money judgement like \"She needs a"
+              " budget, not a boyfriend\", a gaming or chatting stream gets a reaction like \"Chat never stood a"
+              " chance\"). Never mean about a person's looks or body. Then one short question that makes viewers"
+              " pick a side in the comments (max 7 words, like \"Who's really right here?\")."
               " No swearing, no hashtags, no emojis." + (f' The clip title is "{title}".' if title else "")
               + ' Return JSON only: {"verdict":"...","question":"..."}\n\nTranscript:\n' + snippet[:900])
     try:
