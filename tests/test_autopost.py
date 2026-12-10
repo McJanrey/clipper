@@ -93,3 +93,23 @@ class Families(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LearnWeights(unittest.TestCase):
+    def test_weights_from_views(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+        old, new = "2026-12-01T00:00:00Z", "2026-12-09T20:00:00Z"
+        shorts = ([{"id": f"a{i}", "views": 6000, "at": old} for i in range(3)]
+                  + [{"id": f"b{i}", "views": 600, "at": old} for i in range(3)]
+                  + [{"id": "c0", "views": 0, "at": new}])
+        creator_of = {**{f"a{i}": "Caleb" for i in range(3)}, **{f"b{i}": "jason" for i in range(3)}, "c0": "caleb"}
+        w = AP.learn_weights(shorts, creator_of, now)
+        self.assertEqual(w, {"caleb": 1.5, "jason": 0.5})  # fresh Short ignored, clamped both ends
+
+    def test_weight_reorders_pick(self):
+        a = {"clip_file": "p/a.mp4", "score": 92, "uploader": "jason"}
+        b = {"clip_file": "q/b.mp4", "score": 90, "uploader": "caleb"}
+        self.assertEqual([c["clip_file"] for c in AP.pick([a, b], set(), 80)], ["p/a.mp4", "q/b.mp4"])
+        got = AP.pick([a, b], set(), 80, weights={"jason": 0.5, "caleb": 1.5})
+        self.assertEqual([c["clip_file"] for c in got], ["q/b.mp4", "p/a.mp4"])

@@ -15,8 +15,9 @@ from . import sources as SRC
 
 DEFAULTS = {"enabled": False, "per_day": 3, "days_ahead": 2, "min_score": 80,
             "since": 0, "exclude": []}  # exclude: channel logins never auto-posted (e.g. campaign clips for another account)  # epoch: only projects created after this (keeps old test runs out); set on first enable
-# hours (ET) rotate by day so every slot gets posts; 4 sets x 3 = 12 different hours
-SLOT_SETS = ((9, 14, 19), (11, 16, 21), (8, 13, 18), (10, 15, 20))
+# hours (ET) rotate by day so every slot gets posts. Audience is ~87% US/CA/GB/AU (2026-12-10), so the
+# hours sit in tier-1 peaks: US lunch 11-13, after school/work 15-18 (UK evening), US prime time 19-21.
+SLOT_SETS = ((12, 16, 20), (11, 15, 19), (13, 17, 21), (12, 18, 21))
 DAILY_UPLOADS = 5
 _FAMILY = re.compile(r"^\d+_score\d+_(.+?)(?:_v\d+)?(?:\.mp4)?$")
 
@@ -98,7 +99,23 @@ def uploads_today(items, now_utc):
     return sum(1 for i in items if i.get("created") and pt(i["created"]).date() == today)
 
 
-def pick(clips, posted, min_score, since=0):
+def learn_weights(shorts, creator_of, now_utc, min_n=3, min_age_h=48):
+    """Creator weights from real results: avg views of each creator's Shorts (48 h+ old) over the
+    channel's avg, clamped 0.5-1.5. shorts: [{id, views, at}], creator_of: {video_id: creator}."""
+    by = {}
+    for s in shorts:
+        who = (creator_of.get(s["id"]) or "").lower()
+        t = datetime.fromisoformat(str(s.get("at", "")).replace("Z", "+00:00")) if s.get("at") else None
+        if who and t and (now_utc - t).total_seconds() >= min_age_h * 3600:
+            by.setdefault(who, []).append(s["views"])
+    allv = [v for vs in by.values() for v in vs]
+    if not allv or not sum(allv):
+        return {}
+    avg = sum(allv) / len(allv)
+    return {w: round(min(1.5, max(0.5, (sum(vs) / len(vs)) / avg)), 2) for w, vs in by.items() if len(vs) >= min_n}
+
+
+def pick(clips, posted, min_score, since=0, weights=None):
     """Best clips not posted yet: score >= min_score, highest first (newer project wins a tie).
     A clip and its editor versions are one "family": only the newest version is a candidate, and
     nothing from a family that already has a posted version."""
@@ -110,7 +127,8 @@ def pick(clips, posted, min_score, since=0):
         if f not in done and (f not in best or (c.get("version") or 1) > (best[f].get("version") or 1)):
             best[f] = c
     left = [c for c in best.values() if (c.get("score") or 0) >= min_score and (c.get("created") or 0) >= since]
-    return sorted(left, key=lambda c: (-(c.get("score") or 0), -(c.get("created") or 0), c["clip_file"]))
+    w = lambda c: (weights or {}).get((c.get("uploader") or "").lower(), 1.0)  # noqa: E731
+    return sorted(left, key=lambda c: (-(c.get("score") or 0) * w(c), -(c.get("created") or 0), c["clip_file"]))
 
 
 def source_key(src):
@@ -131,7 +149,7 @@ def plan(st, now_utc, items, clips, preview=False):
     taken = [SRC.to_eastern(i["publish_at"]) for i in items if i.get("publish_at")]
     slots = open_slots(now_et, st["per_day"], st["days_ahead"], taken)
     posted = {i.get("clip_file") for i in items}
-    return list(zip(pick(clips, posted, st["min_score"], st.get("since") or 0), slots))[:budget]
+    return list(zip(pick(clips, posted, st["min_score"], st.get("since") or 0, st.get("weights")), slots))[:budget]
 
 
 def description(uploader):

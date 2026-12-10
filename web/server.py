@@ -1757,10 +1757,34 @@ def _retention_run():
         print(f"[retention] failed: {e}", flush=True)
 
 
+def _autopost_learn():
+    """Once a day: re-learn creator weights from the channel's real views (2 cheap Data API calls)."""
+    from datetime import datetime, timezone
+    st = AP.load(str(SOURCES_DIR))
+    if time.time() - (st.get("learned_at") or 0) < 86400 or not YTS.status().get("connected"):
+        return
+    try:
+        creator_of = {}
+        for r in YTS.load_schedule(str(SOURCES_DIR)):
+            try:
+                m = json.loads((JOBS_DIR / r["clip_file"].split("/")[0] / "meta.json").read_text(encoding="utf-8"))
+                creator_of[r.get("video_id")] = m.get("uploader", "")
+            except (OSError, ValueError, KeyError):
+                pass
+        shorts = YTS._fetch_shorts(YTS._channel()["uploads"])
+        st["weights"] = {**(st.get("weights") or {}), **AP.learn_weights(shorts, creator_of, datetime.now(timezone.utc))}
+        st["learned_at"] = int(time.time())
+        AP.save(str(SOURCES_DIR), st)
+        print(f"[autopost] creator weights {st['weights']}", flush=True)
+    except Exception as e:  # noqa: BLE001 - learning must never stop posting
+        print(f"[autopost] learn failed: {e}", flush=True)
+
+
 def _autopost_timer(interval_s=3600):
     def loop():
         time.sleep(120)  # let the app settle first
         while True:
+            _autopost_learn()
             _autopost_run()
             _retention_run()
             time.sleep(interval_s)
