@@ -90,18 +90,32 @@ class Api:
         return res[0] if res else ""
 
 
+def _already_running(port_file):
+    """A Clipper already up (e.g. started hidden at boot)? Ask it to show its window and say so."""
+    try:
+        with open(port_file, encoding="utf-8") as f:
+            port = int(f.read().strip())
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/app/show", method="POST")
+        return urllib.request.urlopen(req, timeout=2).status == 200
+    except (OSError, ValueError):
+        return False
+
+
 def main():
     from clipper.pick import ensure_ollama
     from clipper.version import VERSION
 
+    hidden = "--tray" in sys.argv  # Windows startup launch: go straight to the tray
+    port_file = os.path.join(
+        os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Clipper", "app.port")
+    if _already_running(port_file):
+        return
     print(f"[app] Clipper {VERSION} starting…")
     ensure_ollama()  # start the LLM brain if it's down
 
     port = _free_port()
     os.environ["CLIPPER_PORT"] = str(port)
     # hand the port to the launcher splash so it knows when we're up
-    port_file = os.path.join(
-        os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Clipper", "app.port")
     try:
         os.makedirs(os.path.dirname(port_file), exist_ok=True)
         with open(port_file, "w", encoding="utf-8") as f:
@@ -124,12 +138,27 @@ def main():
     import webview
     # off by default in pywebview: clip/caption downloads did nothing. On = native "Save as" dialog.
     webview.settings["ALLOW_DOWNLOADS"] = True
-    webview.create_window(
+    win = webview.create_window(
         f"Clipper {VERSION}",
         f"http://127.0.0.1:{port}/",
-        width=1320, height=880, min_size=(1100, 700), js_api=Api(), background_color="#08090a",
+        width=1320, height=880, min_size=(1100, 700), js_api=Api(), background_color="#08090a", hidden=hidden,
     )
+
+    def show():
+        win.show()
+        win.restore()
+
+    fastapi_app.add_api_route("/api/app/show", lambda: show() or {"ok": True}, methods=["POST"])
+    tray = None
+    if os.name == "nt":
+        from clipper.tray import Tray
+        tray = Tray(f"Clipper {VERSION}", os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "clipper.ico"),
+                    on_open=show, on_quit=win.destroy)
+        tray.start()
+        win.events.minimized += win.hide  # minimize = hide to the tray; the X button still quits
     webview.start()  # blocks until the window is closed
+    if tray:
+        tray._remove()  # no ghost icon left in the tray after quitting
 
 
 if __name__ == "__main__":
