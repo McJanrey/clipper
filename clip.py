@@ -66,6 +66,7 @@ def main():
     ap.add_argument("--avoid-titles", default=None,
                     help="JSON list of titles already in the project; new titles must differ")
     ap.add_argument("--nvenc", action="store_true", help="GPU encode (h264_nvenc)")
+    ap.add_argument("--no-voice", action="store_true", help="no spoken intro/verdict (Kokoro TTS)")
     ap.add_argument("--no-cuda", action="store_true", help="force CPU whisper")
     args = ap.parse_args()
 
@@ -155,9 +156,13 @@ def main():
 
     # our commentary cards (stat pop-ups + verdict); LLM-written, skipped quietly if Ollama fails
     from clipper import overlays as OV
+    from clipper import voiceover as VO
+    voice = not args.no_voice and VO.available()
+    print(f"[voice] {'on' if voice else 'off'}")
     for c in clips:
+        c["show_voice"] = voice
         try:
-            OV.enrich(c, words, args.llm_model)
+            OV.enrich(c, words, args.llm_model, voice=voice)
         except Exception as e:  # noqa: BLE001
             print(f"[overlays] skipped: {e}")
 

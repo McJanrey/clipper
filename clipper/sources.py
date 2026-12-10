@@ -163,6 +163,8 @@ def validate_profile(data):
         "reframe": data.get("reframe") if data.get("reframe") in ("auto", "center", "split") else "auto",
         "cam_box": _box(data.get("cam_box")),
         "time_spent_min": _int(data.get("time_spent_min"), 0, 10_000_000, 0, "Time spent", errs),
+        # our spoken intro + verdict: None = global default
+        "voice": None if data.get("voice") is None else bool(data.get("voice")),
     }
     return clean, errs
 

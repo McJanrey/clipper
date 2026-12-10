@@ -148,6 +148,8 @@ def validate_channel(data, base=None):
         # where this streamer's facecam overlay sits; auto reframe splits cam-on-top when it is on screen
         "cam_box": LAY.clamp_box(data.get("cam_box", b.get("cam_box"))) if data.get("cam_box", b.get("cam_box")) else None,
         "notes": notes[:1000],
+        # our spoken intro + verdict: None = follow the source profile / global default
+        "voice": (None if data.get("voice", b.get("voice")) is None else bool(data.get("voice", b.get("voice")))),
     }
     return clean, errs
 

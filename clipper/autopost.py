@@ -29,6 +29,8 @@ def family_key(name):
     return m.group(1) if m else name
 LEAD = timedelta(minutes=30)      # never schedule closer than this to now
 GAP = timedelta(minutes=90)       # keep posts on one day apart
+FAST_WINDOW = timedelta(hours=3)  # a live clip this fresh may jump the slot rotation
+FAST_HOURS = (10, 23)             # ET hours a fast post may land on (inclusive); else next 11:00
 
 
 def path(d):
@@ -92,6 +94,24 @@ def open_slots(now_et, per_day, days_ahead, taken_et):
     return out
 
 
+def fast_slot(now_et, per_day, taken_et):
+    """Next whole ET hour >= now + LEAD inside FAST_HOURS (else 11:00 the next morning), skipping days
+    already at `per_day` posts and hours within GAP of another post. None if nothing fits in 3 days."""
+    t = now_et + LEAD
+    top = t.replace(minute=0, second=0, microsecond=0)
+    t = top if t == top else top + timedelta(hours=1)
+    for _ in range(96):
+        if t.hour < FAST_HOURS[0]:
+            t = t.replace(hour=11)
+        elif t.hour > FAST_HOURS[1]:
+            t = (t + timedelta(days=1)).replace(hour=11)
+        have = [x for x in taken_et if x.date() == t.date()]
+        if len(have) < per_day and not any(abs(t - x) < GAP for x in have):
+            return t
+        t += timedelta(hours=1)
+    return None
+
+
 def uploads_today(items, now_utc):
     """Schedule entries created since midnight Pacific (ET - 3 h; the quota day)."""
     pt = lambda iso: SRC.to_eastern(iso) - timedelta(hours=3)  # noqa: E731
@@ -117,14 +137,15 @@ def learn_weights(shorts, creator_of, now_utc, min_n=3, min_age_h=48):
 
 def pick(clips, posted, min_score, since=0, weights=None):
     """Best clips not posted yet: score >= min_score, highest first (newer project wins a tie).
-    A clip and its editor versions are one "family": only the newest version is a candidate, and
-    nothing from a family that already has a posted version."""
+    A clip, its editor versions and its storyline are one "family": only the best version is a candidate
+    (a storyline wins over the plain clip), and nothing from a family that already has a posted version."""
     fam = lambda c: c.get("family") or c["clip_file"]  # noqa: E731
+    rank = lambda c: (bool(c.get("storyline")), c.get("version") or 1)  # noqa: E731 - a storyline beats its plain sibling
     done = {fam(c) for c in clips if c["clip_file"] in posted}
     best = {}
     for c in clips:
         f = fam(c)
-        if f not in done and (f not in best or (c.get("version") or 1) > (best[f].get("version") or 1)):
+        if f not in done and (f not in best or rank(c) > rank(best[f])):
             best[f] = c
     left = [c for c in best.values() if (c.get("score") or 0) >= min_score and (c.get("created") or 0) >= since]
     w = lambda c: (weights or {}).get((c.get("uploader") or "").lower(), 1.0)  # noqa: E731
@@ -147,9 +168,22 @@ def plan(st, now_utc, items, clips, preview=False):
         return []
     now_et = SRC.to_eastern(_iso(now_utc))
     taken = [SRC.to_eastern(i["publish_at"]) for i in items if i.get("publish_at")]
-    slots = open_slots(now_et, st["per_day"], st["days_ahead"], taken)
     posted = {i.get("clip_file") for i in items}
-    return list(zip(pick(clips, posted, st["min_score"], st.get("since") or 0, st.get("weights")), slots))[:budget]
+    ranked = pick(clips, posted, st["min_score"], st.get("since") or 0, st.get("weights"))
+    fast, used = [], set(st.get("fast_sessions") or [])
+    for c in ranked:  # post first: a fresh live clip takes the next whole hour, max one per session
+        sid = c.get("session")
+        if (len(fast) < budget and sid and sid not in used and c.get("live_at")
+                and 0 <= now_utc.timestamp() - c["live_at"] <= FAST_WINDOW.total_seconds()):
+            slot = fast_slot(now_et, st["per_day"], taken)
+            if slot:
+                fast.append(({**c, "fast": True}, slot))
+                taken.append(slot)
+                used.add(sid)
+    slots = open_slots(now_et, st["per_day"], st["days_ahead"], taken)
+    fast_files = {c["clip_file"] for c, _ in fast}
+    rest = [c for c in ranked if c["clip_file"] not in fast_files]
+    return (fast + list(zip(rest, slots)))[:budget]
 
 
 def description(uploader):

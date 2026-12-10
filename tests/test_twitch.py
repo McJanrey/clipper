@@ -340,6 +340,32 @@ class ManagerTests(unittest.TestCase):
         h2.tick()
         self.assertEqual(h2.m.sessions[sid]["state"], "done")
 
+    def test_session_end_hook_fires_once_with_clips(self):
+        h, m = self.h, self.m
+        calls = []
+        m.d.after_session = calls.append
+        h.tick()
+        sid = m.active["foo"]
+        h.tick()
+        m.process_chunk(*m.queue.pop()[1])
+        h.live.clear()
+        for _ in range(4):
+            h.tick()
+            while (it := m.queue.pop()):
+                m.process_chunk(*it[1])
+        self.assertEqual(m.sessions[sid]["state"], "done")
+        self.assertEqual(calls, [m.sessions[sid]["project_id"]])
+
+    def test_top_for_storyline(self):
+        sp = {"file": "x.span.mp4"}
+        clips = [{"file": "a.mp4", "score": 80, "span": sp}, {"file": "b.mp4", "score": 95, "span": sp},
+                 {"file": "c.mp4", "score": 99},                                 # no footage kept
+                 {"file": "d.mp4", "score": 90, "span": sp, "version": 2},      # edited version
+                 {"file": "e.mp4", "score": 85, "span": sp},
+                 {"file": "f.mp4", "score": 70, "span": sp, "storyline": True, "storyline_of": "e.mp4"}]
+        self.assertEqual([c["file"] for c in LW.top_for_storyline(clips, 3)], ["b.mp4", "a.mp4"])  # e already has one
+        self.assertEqual(LW.top_for_storyline(clips, 0), [])
+
     def test_short_chunk_skipped(self):
         h, m = self.h, self.m
         m.d.probe = lambda p: 1.0

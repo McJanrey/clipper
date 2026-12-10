@@ -30,7 +30,7 @@ export async function render(page, pid, fname) {
     position: (spec.style && spec.style.position) || "bottom", size: (spec.style && spec.style.size) || 1,
     silence: spec.silence_ms || 0, fillers: !!spec.remove_fillers,
     edits: spec.edits || [], // zoom/sfx, source seconds
-    showStats: spec.show_stats !== false, showVerdict: spec.show_verdict !== false,
+    showStats: spec.show_stats !== false, showVerdict: spec.show_verdict !== false, showVoice: spec.show_voice !== false,
   };
   const renderedCuts = (spec.cuts || []).map((c) => [+c[0], +c[1]]);
   const renderedStart = cur.start, renderedEnd = cur.end;
@@ -260,7 +260,7 @@ export async function render(page, pid, fname) {
       start: cur.start, end: cur.end, title: cur.showTitle ? cur.title.trim() : "", word_edits: edits, remove_ranges: ranges, reset_cuts: true,
       caption_style: cur.caption, aspects: cur.aspects, reframe: cur.reframe, cam_box: cur.cam, game_box: cur.game, crop_path: cur.reframe === "manual" ? cur.path : null, style: { position: cur.position, size: cur.size },
       silence_ms: cur.silence, remove_fillers: cur.fillers, edits: tl.payload(), nvenc: true,
-      show_stats: cur.showStats, show_verdict: cur.showVerdict,
+      show_stats: cur.showStats, show_verdict: cur.showVerdict, show_voice: cur.showVoice,
     };
     renderBtn.setAttribute("aria-busy", "true");
     const t0 = Date.now();
@@ -309,6 +309,7 @@ export async function render(page, pid, fname) {
       sect("Our commentary", "Our own take on top of the clip, so the Short is more than a re-cut.",
         switchEl("Money pop-ups (amounts said in the clip)", cur.showStats, (v) => { cur.showStats = v; dirty(); }).el,
         switchEl("Verdict card at the end", cur.showVerdict, (v) => { cur.showVerdict = v; dirty(); }).el,
+        switchEl("Our voice (spoken intro and verdict)", cur.showVoice, (v) => { cur.showVoice = v; dirty(); }).el,
         h("div", { class: "row between wrap" }, h("span", { class: "muted" }, "Story: 3 moments from this episode, joined with narrator captions"), storyBtn)),
       sect("Versions", "Rendering never overwrites a clip. Each render adds a version.", verBox)),
     h("div", { class: "ed-bar row between wrap" }, status, renderBtn));

@@ -19,7 +19,7 @@ DEFAULTS = {
     "brand": {"font": "", "primary": "", "secondary": "", "logo": "",
               "logo_pos": "top-right", "logo_opacity": 0.8, "logo_scale": 0.14},
     "defaults": {"aspects": ["9:16"], "reframe": "auto", "caption_style": "karaoke",
-                 "position": "bottom", "silence_ms": 0, "remove_fillers": False},
+                 "position": "bottom", "silence_ms": 0, "remove_fillers": False, "voice": True},
 }
 
 
@@ -92,6 +92,7 @@ def validate(data, d=None):
     except (TypeError, ValueError):
         errs.append("silence_ms must be a number")
     dflt["remove_fillers"] = bool(d_in.get("remove_fillers", False))
+    dflt["voice"] = bool(d_in.get("voice", True))
     return {"brand": b, "defaults": dflt}, errs
 
 

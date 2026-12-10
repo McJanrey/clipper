@@ -162,15 +162,19 @@ def verdict_for(model, snippet, title=""):
     return {"verdict": v.rstrip(".")[:70], "question": (q if q.endswith("?") else q.rstrip(".") + "?")[:60]}
 
 
-def enrich(clip, words, model, stats=True, verdict=True):
-    """Add stats + verdict to a clip dict in place (speech clips only). Safe to call twice."""
+def enrich(clip, words, model, stats=True, verdict=True, voice=False):
+    """Add stats + verdict (+ the spoken intro hook when `voice`) to a clip dict in place (speech clips
+    only). Safe to call twice. Callers pass voice=True only when TTS is available."""
     if clip.get("source", "speech") != "speech":
         return clip
+    snip = " ".join(str(w.get("word", "")) for w in words if w["end"] > clip["start"] and w["start"] < clip["end"])
     if stats and "stats" not in clip:
         clip["stats"] = label_stats(model, find_money(words, clip["start"], clip["end"]), words)
     if verdict and "verdict" not in clip:
-        snip = " ".join(str(w.get("word", "")) for w in words if w["end"] > clip["start"] and w["start"] < clip["end"])
         clip["verdict"] = verdict_for(model, snip, clip.get("title", ""))
+    if voice and "voice_intro" not in clip:
+        from . import voiceover as VO
+        clip["voice_intro"] = VO.intro_line(model, snip, clip.get("title", ""))
     return clip
 
 

@@ -46,6 +46,7 @@ from clipper import drive as DR
 from clipper import updater as UPD
 from clipper import autopost as AP
 from clipper import overlays as OV
+from clipper import voiceover as VO
 from clipper import retention as RET
 from clipper.pick import has_profanity, is_ad_read
 from clipper.captions import TEMPLATE_NAMES, CAPTION_PRESETS
@@ -99,6 +100,7 @@ class ClipReq(BaseModel):
     chat_peaks: str | None = None  # path to a chat-burst JSON (live clipping)
     context: str = ""  # "who we are clipping" for the LLM prompts; built from uploader/title when empty
     avoid_titles: list[str] | None = None  # titles already in the project; new ones must differ
+    voice: bool | None = None  # our spoken intro + verdict; None = source profile, then the global default
 
 
 class EditReq(BaseModel):
@@ -191,6 +193,17 @@ def _clean_opts(aspects, reframe, cam_box, game_box, style, silence_ms, remove_f
             "game_box": LAY.clamp_box(game_box) if game_box else None,
             "style": st, "silence_ms": sil,
             "remove_fillers": bool(dflt["remove_fillers"] if remove_fillers is None else remove_fillers)}
+
+
+def _voice_on(voice, slug=None) -> bool:
+    """Voice commentary on? explicit flag, else the source profile / channel, else the global default (on).
+    Rendering still skips it when TTS is unavailable."""
+    if voice is not None:
+        return bool(voice)
+    prof = SRC.get_profile(SOURCES_DIR, slug) if slug else None
+    if prof and prof.get("voice") is not None:
+        return bool(prof["voice"])
+    return bool(BRAND.load(str(SETTINGS_DIR))["defaults"].get("voice", True))
 
 
 def _render_opts(req) -> dict:
@@ -298,6 +311,8 @@ def _run_subprocess(job_id, req, job, outdir):
         cmd.append("--nvenc")
     if not req.title:
         cmd.append("--no-title")
+    if not _voice_on(req.voice, req.source_slug):
+        cmd.append("--no-voice")
     if req.section:
         cmd += ["--section", req.section]
     if req.prompt:
@@ -597,7 +612,7 @@ def _render_version(outdir, job_id, meta, source, words, clip, opts, caption_sty
                 brand=BRAND.load(str(SETTINGS_DIR))["brand"], brand_dir=str(SETTINGS_DIR),
                 silence_ms=opts["silence_ms"], remove_fillers=opts["remove_fillers"], cuts=cuts,
                 suffix=f"_v{version}" if version > 1 else "", edits=edits,
-                spec_extra={k: orig[k] for k in ("stats", "verdict", "bridges") if k in orig})  # save source-time cards
+                spec_extra={k: orig[k] for k in ("stats", "verdict", "bridges", "voice_intro") if k in orig})  # save source-time cards
     except Exception as e:  # noqa: BLE001
         return JSONResponse({"error": f"render failed: {e}"}, status_code=500)
     entry = {**orig, "file": res["file"], "files": res["files"], "srt": res["srt"], "base": res["base"],
@@ -648,6 +663,7 @@ class ClipEditReq(BaseModel):
     edits: list[dict] | None = None  # zoom/sfx [{id,type,t(source s),dur,params}]; [] clears
     show_stats: bool | None = None    # money stat pop-ups
     show_verdict: bool | None = None  # "our verdict" end card
+    show_voice: bool | None = None    # spoken intro + verdict
     style: dict | None = None
     silence_ms: int | None = None
     remove_fillers: bool | None = None
@@ -776,21 +792,23 @@ def clip_edit(job_id: str, fname: str, req: ClipEditReq):
         title_on, title = bool(spec.get("show_title", True)), entry.get("title", "")
     clip = {k: v for k, v in entry.items()
             if k in ("score", "hook", "flow", "value", "trend", "score_reason", "scores_estimated", "source",
-                     "span", "session", "chunk")}
+                     "span", "session", "chunk", "storyline", "storyline_of")}
     clip.update({"start": start, "end": end, "title": title or entry.get("title", "clip"),
                  "reason": "edited from " + entry["file"]})
     same_range = abs(start - float(spec.get("start", start))) < 0.05 and abs(end - float(spec.get("end", end))) < 0.05
-    for k in ("stats", "verdict", "bridges"):  # source-time commentary cards from the last version
+    for k in ("stats", "verdict", "bridges", "voice_intro"):  # source-time commentary cards from the last version
         if k in spec and (same_range or k == "bridges"):  # a new trim gets fresh stats + verdict
             clip[k] = spec[k]
     clip["show_stats"] = req.show_stats if req.show_stats is not None else spec.get("show_stats", True)
     clip["show_verdict"] = req.show_verdict if req.show_verdict is not None else spec.get("show_verdict", True)
-    if (clip["show_stats"] and "stats" not in clip) or (clip["show_verdict"] and "verdict" not in clip):
+    clip["show_voice"] = req.show_voice if req.show_voice is not None else spec.get("show_voice", True)
+    want_voice = clip["show_voice"] and "voice_intro" not in clip and VO.available()
+    if (clip["show_stats"] and "stats" not in clip) or (clip["show_verdict"] and "verdict" not in clip) or want_voice:
         try:
-            OV.enrich(clip, words, "llama3.1:8b", stats=clip["show_stats"], verdict=clip["show_verdict"])
+            OV.enrich(clip, words, "llama3.1:8b", stats=clip["show_stats"], verdict=clip["show_verdict"], voice=want_voice)
         except Exception:  # noqa: BLE001 - cards are optional
             pass
-    cards = {k: clip[k] for k in ("stats", "verdict", "bridges") if k in clip}
+    cards = {k: clip[k] for k in ("stats", "verdict", "bridges", "voice_intro") if k in clip}
     ver = int(entry.get("version", 1)) + 1
     edits = EDITS.clean_edits(req.edits if req.edits is not None else spec.get("edits"))
     out = _render_version(outdir, job_id, meta, source, words, clip, opts,
@@ -805,19 +823,36 @@ def clip_edit(job_id: str, fname: str, req: ClipEditReq):
     return out
 
 
-@app.post("/api/clips/{job_id}/{fname}/storyline")
-def clip_storyline(job_id: str, fname: str):
-    """New clip that tells a 3-beat story (setup, twist, payoff) from moments around this clip, joined
-    by narrator bridge captions. Needs the project's full transcript (not live clips)."""
+def _storyline_context(job_id: str, fname: str):
+    """(outdir, entry, words, source, shift, meta) to build a storyline from, or a JSONResponse error.
+    Normal projects use the full transcript; live-session clips only have their kept source span
+    (clip +/- 20 s), so the story is built from what is inside it."""
     outdir, tw, dur, source, meta, err = _job_context(job_id)
-    if err:
-        od = _safe_under(JOBS_DIR, job_id)
+    if not err:
+        entry, _ = _clip_entry(outdir, fname)
+        return (outdir, entry, tw, source, 0.0, meta) if entry else JSONResponse({"error": "clip not found"}, status_code=404)
+    od = _safe_under(JOBS_DIR, job_id)
+    entry = _clip_entry(od, fname)[0] if od and od.is_dir() else None
+    sp = _span(od, entry) if entry else None
+    if not sp:
         if od and (od / "meta.json").exists() and '"live"' in (od / "meta.json").read_text(encoding="utf-8"):
-            return JSONResponse({"error": "Storylines need the full video's transcript. This clip is from a live stream session."}, status_code=400)
+            return JSONResponse({"error": "This live clip has no saved footage to build a storyline from."}, status_code=400)
         return err
-    entry, _ = _clip_entry(outdir, fname)
-    if not entry:
-        return JSONResponse({"error": "clip not found"}, status_code=404)
+    try:
+        meta = json.loads((od / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        meta = {}
+    return od, entry, sp[3], sp[0], sp[1], meta
+
+
+def build_storyline(job_id: str, fname: str):
+    """New clip that tells a 3-beat story (setup, twist, payoff) from moments around this clip, joined
+    by narrator bridge captions. Shared by the editor button and the live-session auto-storylines.
+    Returns the new decorated clip entry, or a JSONResponse error."""
+    ctx = _storyline_context(job_id, fname)
+    if isinstance(ctx, JSONResponse):
+        return ctx
+    outdir, entry, tw, source, shift, meta = ctx
     story = OV.pick_story("llama3.1:8b", tw, float(entry["start"]), float(entry["end"]))
     if not story:
         return JSONResponse({"error": "Couldn't build a storyline around this clip. Try another clip."}, status_code=422)
@@ -825,13 +860,14 @@ def clip_storyline(job_id: str, fname: str):
     start, end = segs[0][0], segs[-1][1]
     gaps = [(segs[i][1], segs[i + 1][0]) for i in range(len(segs) - 1) if segs[i + 1][0] - segs[i][1] > 0.05]
     clip = {k: v for k, v in entry.items() if k in ("score", "hook", "flow", "value", "trend", "score_reason",
-                                                    "scores_estimated", "source")}
+                                                    "scores_estimated", "source", "span", "session", "chunk")}
     clip.update({"start": start, "end": end, "title": story["title"], "reason": "storyline from " + entry["file"],
-                 "storyline": True,
+                 "storyline": True, "storyline_of": entry["file"],  # autopost: this replaces the plain clip
                  "bridges": [{"start": segs[i + 1][0], "end": segs[i + 1][0] + 0.1, "text": t}
                              for i, t in enumerate(story["bridges"]) if t and i + 1 < len(segs)]})
+    clip["show_voice"] = _voice_on(None, meta.get("source_slug"))
     try:
-        OV.enrich(clip, tw, "llama3.1:8b")  # stat cards said inside a gap are dropped at render
+        OV.enrich(clip, tw, "llama3.1:8b", voice=clip["show_voice"] and VO.available())  # stat cards inside a gap are dropped at render
     except Exception:  # noqa: BLE001
         pass
     spec = _load_spec(outdir, entry)
@@ -841,7 +877,29 @@ def clip_storyline(job_id: str, fname: str):
                        spec.get("style"), spec.get("silence_ms", 0), spec.get("remove_fillers", False), dflt,
                        crop_path=None, dur=end - start)
     return _render_version(outdir, job_id, meta, source, tw, clip, opts, spec.get("caption_style", "karaoke"),
-                           True, False, cuts=gaps)
+                           True, False, cuts=gaps, shift=shift)
+
+
+@app.post("/api/clips/{job_id}/{fname}/storyline")
+def clip_storyline(job_id: str, fname: str):
+    return build_storyline(job_id, fname)
+
+
+def live_storylines(project_id: str, n: int | None = None, build=None):
+    """After a live session: build storyline versions of its top-N clips (score order). `build` is
+    injectable for tests. Returns the new clip files. CLIPPER_LIVE_STORYLINES=0 turns it off."""
+    n = int(os.environ.get("CLIPPER_LIVE_STORYLINES", "3")) if n is None else n
+    pdir = JOBS_DIR / project_id
+    done = []
+    for e in LW.top_for_storyline(PRJ.load_clips(str(pdir)), n):
+        try:
+            out = (build or build_storyline)(project_id, e["file"])
+        except Exception as ex:  # noqa: BLE001 - one bad clip must not stop the rest
+            print(f"[live] storyline failed for {e['file']}: {ex}", flush=True)
+            continue
+        if isinstance(out, dict):
+            done.append(out.get("file"))
+    return done
 
 
 class AiEditReq(BaseModel):
@@ -1378,6 +1436,7 @@ def _live_process(spec: dict) -> dict:
         reframe=ch["reframe"], cam_box=ch.get("cam_box"), prompt=(prof or {}).get("prompt") or None,
         vid_title=f"[live] {spec['login']} {spec['chunk']}", chat_peaks=spec["peaks"],
         context=spec.get("context", ""), avoid_titles=spec.get("avoid_titles"),
+        voice=_voice_on(ch.get("voice"), ch.get("source_slug")),
         llm_model=os.environ.get("CLIPPER_LLM_MODEL", "llama3.1:8b"))
     _run_job(jid, req, mirror=False)  # chunk clips move into the session project first; livewatch mirrors them
     outdir = JOBS_DIR / jid
@@ -1403,6 +1462,8 @@ def live() -> "LW.Manager":
         d = LW.Deps()
         d.process, d.package = _live_process, _live_package
         d.after_merge = lambda pid: DR.queue_project(JOBS_DIR, pid)
+        d.after_session = lambda pid: threading.Thread(target=live_storylines, args=(pid,), daemon=True,
+                                                       name="live-storylines").start()
         LIVE = LW.Manager(TWITCH_DIR, JOBS_DIR, d)
     return LIVE
 
@@ -1708,8 +1769,15 @@ def _autopost_candidates():
                 words = []
             if is_ad_read(" ".join(w.get("word", "") for w in words)):
                 continue
+            try:  # live-session clips: when it finished rendering, for the post-first slot
+                live_at = (pdir / c["file"]).stat().st_mtime if m.get("mode") == "live" else 0
+            except OSError:
+                live_at = 0
             out.append({"clip_file": f"{pid}/{c['file']}", "title": t, "score": c.get("score"),
-                        "family": f"{pid}/{AP.family_key(c.get('base') or c['file'])}", "version": c.get("version") or 1,
+                        # a storyline shares its anchor clip's family, so only one of the two gets posted
+                        "family": f"{pid}/{AP.family_key(Path(c.get('storyline_of') or c.get('base') or c['file']).stem)}",
+                        "version": c.get("version") or 1, "storyline": bool(c.get("storyline")),
+                        "session": c.get("session") or "", "live_at": live_at,
                         "created": m.get("created") or 0, "uploader": m.get("uploader", ""),
                         "source": m.get("source_slug", "")})
     return out
@@ -1723,7 +1791,8 @@ def _autopost_run():
     done = []
     AP_STATE["running"] = True
     try:
-        todo = AP.plan(AP.load(str(SOURCES_DIR)), datetime.now(timezone.utc),
+        ap_st = AP.load(str(SOURCES_DIR))
+        todo = AP.plan(ap_st, datetime.now(timezone.utc),
                        YTS.load_schedule(str(SOURCES_DIR)), _autopost_candidates())
         if todo:
             st = YTS.status()
@@ -1736,6 +1805,10 @@ def _autopost_run():
             pid, _, fname = c["clip_file"].partition("/")
             DR.queue_scheduled(JOBS_DIR, pid, fname, res["publish_at"])
             done.append({"title": c["title"], "label": SRC.et_label(slot), "video_id": res["video_id"]})
+            if c.get("fast"):  # one fast post per live session, remembered across runs
+                cur = AP.load(str(SOURCES_DIR))
+                cur["fast_sessions"] = ((cur.get("fast_sessions") or []) + [c["session"]])[-200:]
+                AP.save(str(SOURCES_DIR), cur)
         AP_STATE["last_error"] = None
     except YTS.YTError as e:
         AP_STATE["last_error"] = str(e)

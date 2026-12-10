@@ -113,3 +113,62 @@ class LearnWeights(unittest.TestCase):
         self.assertEqual([c["clip_file"] for c in AP.pick([a, b], set(), 80)], ["p/a.mp4", "q/b.mp4"])
         got = AP.pick([a, b], set(), 80, weights={"jason": 0.5, "caleb": 1.5})
         self.assertEqual([c["clip_file"] for c in got], ["q/b.mp4", "p/a.mp4"])
+
+
+class StorylinePreference(unittest.TestCase):
+    def test_storyline_beats_plain_sibling_even_over_a_newer_edit(self):
+        plain = {"clip_file": "p/05_a.mp4", "score": 90, "family": "p/a", "version": 3}
+        story = {"clip_file": "p/09_b.mp4", "score": 90, "family": "p/a", "version": 1, "storyline": True}
+        other = {"clip_file": "p/06_c.mp4", "score": 80, "family": "p/c"}
+        got = AP.pick([plain, story, other], set(), 70)
+        self.assertEqual([c["clip_file"] for c in got], ["p/09_b.mp4", "p/06_c.mp4"])
+
+    def test_posted_plain_blocks_its_storyline(self):
+        plain = {"clip_file": "p/05_a.mp4", "score": 90, "family": "p/a"}
+        story = {"clip_file": "p/09_b.mp4", "score": 90, "family": "p/a", "storyline": True}
+        self.assertEqual(AP.pick([plain, story], {"p/05_a.mp4"}, 70), [])
+
+
+class FastSlot(unittest.TestCase):
+    NOWE = datetime(2026, 12, 1, 10, 0)  # ET, same instant as NOW
+
+    def live(self, n, session, age_h=1, score=90):
+        return {**clip(n, score), "session": session, "live_at": NOW.timestamp() - age_h * 3600}
+
+    def test_next_whole_hour_after_lead_ignores_rotation(self):
+        self.assertEqual(AP.fast_slot(self.NOWE, 3, []), datetime(2026, 12, 1, 11))
+        self.assertEqual(AP.fast_slot(datetime(2026, 12, 1, 10, 31), 3, []), datetime(2026, 12, 1, 12))
+        self.assertEqual(AP.fast_slot(datetime(2026, 12, 1, 10, 30), 3, []), datetime(2026, 12, 1, 11))
+
+    def test_outside_window_goes_to_next_11(self):
+        self.assertEqual(AP.fast_slot(datetime(2026, 12, 1, 23, 10), 3, []), datetime(2026, 12, 2, 11))
+        self.assertEqual(AP.fast_slot(datetime(2026, 12, 1, 3, 0), 3, []), datetime(2026, 12, 1, 11))
+        self.assertEqual(AP.fast_slot(datetime(2026, 12, 1, 22, 15), 3, []), datetime(2026, 12, 1, 23))
+
+    def test_respects_gap_and_per_day_cap(self):
+        self.assertEqual(AP.fast_slot(self.NOWE, 3, [datetime(2026, 12, 1, 11)]), datetime(2026, 12, 1, 13))
+        full = [datetime(2026, 12, 1, h) for h in (9, 14, 20)]
+        self.assertEqual(AP.fast_slot(self.NOWE, 3, full), datetime(2026, 12, 2, 11))
+
+    def test_plan_fast_first_one_per_session(self):
+        c1, c2, c3 = self.live(1, "s1", score=88), self.live(2, "s1", score=95), self.live(3, "s2", score=85)
+        got = AP.plan(ON, NOW, [], [c1, c2, c3, clip(4, 99)])
+        fast = [(c["clip_file"], t) for c, t in got if c.get("fast")]
+        self.assertEqual([f for f, _ in fast], ["p/02.mp4", "p/03.mp4"])  # best of s1, then s2
+        self.assertEqual(fast[0][1], datetime(2026, 12, 1, 11))
+        self.assertEqual(fast[1][1], datetime(2026, 12, 1, 13))          # 12:00 is inside GAP of 11:00
+        self.assertEqual(got[0][0]["clip_file"], "p/02.mp4")
+        self.assertEqual(len({c["clip_file"] for c, _ in got}), len(got))
+        self.assertTrue(all(t.date() > self.NOWE.date() or t.hour in (11, 13) or not c.get("fast") for c, t in got))
+
+    def test_per_day_cap_counts_fast_posts(self):
+        got = AP.plan({**ON, "per_day": 1}, NOW, [], [self.live(1, "s1"), clip(2, 80)])
+        today = [t for _, t in got if t.date() == self.NOWE.date()]
+        self.assertEqual(len(today), 1)
+
+    def test_stale_or_used_session_is_not_fast(self):
+        stale = self.live(1, "s1", age_h=4)
+        self.assertFalse(any(c.get("fast") for c, _ in AP.plan(ON, NOW, [], [stale])))
+        fresh = self.live(2, "s2")
+        self.assertFalse(any(c.get("fast") for c, _ in AP.plan({**ON, "fast_sessions": ["s2"]}, NOW, [], [fresh])))
+        self.assertTrue(any(c.get("fast") for c, _ in AP.plan(ON, NOW, [], [fresh])))

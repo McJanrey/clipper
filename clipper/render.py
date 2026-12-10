@@ -5,12 +5,15 @@ there is no per-frame Python loop; face detection runs once per clip on 3 fps sa
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 
 from . import cuts as C
 from . import edits as E
 from . import layout as L
 from . import sfx as SFX
+from . import voiceover as VO
 from .brand import logo_file
 from .captions import build_ass
 from .subtitles import to_srt
@@ -134,6 +137,17 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
     stats_out = on_out(clip.get("stats")) if clip.get("show_stats", True) else []
     bridges_out = on_out(clip.get("bridges"))
     verdict = clip.get("verdict") if clip.get("show_verdict", True) else None
+    voice, vtmp = [], None  # our spoken lines (opt-in per clip, only when TTS is available)
+    if clip.get("show_voice") and VO.available():
+        vtmp = tempfile.mkdtemp(prefix="clipper_voice_")
+        try:
+            voice = VO.prepare(clip, verdict, out_dur, vtmp)
+        except Exception as e:  # noqa: BLE001 - the voice must never kill a render
+            print(f"[voice] skipped ({e})", flush=True)
+        card = VO.intro_card(voice)
+        if card:
+            bridges_out = bridges_out + [card]
+        print(f"[voice] {len(voice)} line(s)", flush=True)
     edits = E.clean_edits(edits)
     mapped = E.map_edits(edits, keep_abs, out_dur)
     zexpr = E.zoom_expr(mapped)
@@ -221,10 +235,16 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
             cmd += ["-i", logo]
         for sid in sounds:  # sfx inputs come after the logo, so the logo stays [1:v]
             cmd += ["-i", SFX.path_for(sid)]
+        for p in voice:  # voice wavs come last
+            cmd += ["-i", p["path"]]
         if uses:
             sp = al if al is None or al.startswith("[") else "[0:a]"
             sst, al = E.sfx_chain(uses, sounds, 1 + bool(logo), sp)
             st += sst
+        if voice:
+            sp = al if al is None or al.startswith("[") else "[0:a]"
+            vst, al = VO.mix_chain(voice, 1 + bool(logo) + len(sounds), sp)
+            st += vst
         graph = ";".join(st)
         if len(graph) > 6000:  # long keyframe expressions: keep under the Windows command-line limit
             with open(os.path.join(out_dir, "graph.txt"), "w", encoding="utf-8") as gf:
@@ -243,6 +263,8 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
         if os.path.exists(os.path.join(out_dir, "graph.txt")):
             os.remove(os.path.join(out_dir, "graph.txt"))
         if r.returncode != 0:
+            if vtmp:
+                shutil.rmtree(vtmp, ignore_errors=True)
             raise RuntimeError(r.stderr[-600:])
         files[aspect] = name
         try:  # poster for the gallery, one per file
@@ -253,6 +275,8 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
         except Exception:  # noqa: BLE001
             pass
 
+    if vtmp:
+        shutil.rmtree(vtmp, ignore_errors=True)
     with open(os.path.join(out_dir, base + ".srt"), "w", encoding="utf-8") as f:
         f.write(to_srt(rw))
     spec = {"start": start, "end": end, "title": clip.get("title", ""), "words": inr,
@@ -261,7 +285,7 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
             "aspects": aspects, "reframe": reframe, "cam_box": cam_box, "game_box": game_box,
             "crop_path": crop_path, "edits": edits,
             "style": style or {}, "show_title": bool(title),
-            **{k: clip[k] for k in ("stats", "verdict", "bridges", "show_stats", "show_verdict") if k in clip},
+            **{k: clip[k] for k in ("stats", "verdict", "bridges", "show_stats", "show_verdict", "voice_intro", "show_voice") if k in clip},
             **(spec_extra or {})}
     with open(os.path.join(out_dir, base + ".edit.json"), "w", encoding="utf-8") as f:
         json.dump(spec, f)

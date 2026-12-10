@@ -196,6 +196,15 @@ def cut_span(src, dst, start, dur):
                 "-crf", "18", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", dst])
 
 
+def top_for_storyline(clips, n):
+    """The session's best `n` original clips (not storylines or edited versions) that kept their source
+    footage and have no storyline yet, highest score first."""
+    have = {c.get("storyline_of") for c in clips if c.get("storyline_of")}
+    cand = [c for c in clips if c.get("span") and not c.get("storyline") and (c.get("version") or 1) == 1
+            and c.get("file") not in have]
+    return sorted(cand, key=lambda c: -(c.get("score") or 0))[:max(0, n)]
+
+
 def free_gb(path):
     p = path
     while not os.path.exists(p) and os.path.dirname(p) != p:
@@ -217,6 +226,7 @@ class Deps:
     process = None   # (spec) -> {ok, outdir, clips}; set by the server (uses the GPU lock)
     package = None   # (channel, project_id, projdir, entry, link) -> dict of extra clip fields
     after_merge = None   # (project_id) -> None; called after new clips land in a session project
+    after_session = None  # (project_id) -> None; called once when a session is finished (storylines)
 
 
 class Manager:
@@ -516,6 +526,11 @@ class Manager:
         self.active.pop(s["login"], None)
         self.rt.pop(s["id"], None)
         self.event("done", f"session {s['id']} finished, {s['clip_count']} clips", s["login"], s["id"])
+        if s["clip_count"] and self.d.after_session:
+            try:
+                self.d.after_session(s["project_id"])
+            except Exception as ex:  # noqa: BLE001 - extras must not break session shutdown
+                self.event("error", f"after-session hook failed: {ex}", s["login"], s["id"])
 
     def _rm(self, p):
         try:

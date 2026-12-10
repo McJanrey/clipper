@@ -199,7 +199,7 @@ _POP = r"\fscx40\fscy40\t(0,140,\fscx105\fscy105)\t(140,220,\fscx100\fscy100)"
 
 def card_events(aspect, clip_len, stats=None, verdict=None, bridges=None):
     """ASS lines for our commentary cards (times on the output timeline, seconds from clip start):
-    stats [{start, label, text}] pop up green under the title; bridges [{start, text}] are yellow
+    stats [{start, label, text}] pop up green under the title; bridges [{start, text, dur?}] are yellow
     narrator captions; verdict {verdict, question} is the black end card over the last seconds."""
     w, h = ASPECTS.get(aspect, ASPECTS["9:16"])
     k = h / 1920
@@ -222,7 +222,7 @@ def card_events(aspect, clip_len, stats=None, verdict=None, bridges=None):
             continue
         txt = (rf"{{\an8\pos({w // 2},{int(h * 0.2)})\3c&H0000D6FF&\1c&H00101010&\bord{fs(16)}\shad0\i1\fad(120,160)}}"
                rf"{{\fs{fs(74)}}}{_esc(br['text'], False)}")
-        out.append(f"Dialogue: 3,{_fmt(s)},{_fmt(min(vstart, s + BRIDGE_S))},Hook,0,0,0,,{txt}")
+        out.append(f"Dialogue: 3,{_fmt(s)},{_fmt(min(vstart, s + float(br.get('dur') or BRIDGE_S)))},Hook,0,0,0,,{txt}")
     if verdict and verdict.get("verdict") and clip_len >= 8:
         s = clip_len - VERDICT_S
         n = len(verdict["verdict"])
