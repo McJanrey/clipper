@@ -378,7 +378,7 @@ STOP = set("this that with from they them their have has had what when your just
 # Titles use the bigger model when it is installed: in MJ's 2026-11-30 test on 12 Caleb Hammer
 # clips it wrote far more specific hooks than llama3.1:8b (which put TERRIBLE/ZERO on 8 of 12).
 # ~17 s per clip vs ~5 s on the RTX 2080 (it does not fully fit in 8 GB).
-TITLE_MODEL = "gemma3:12b"
+TITLE_MODEL = "gemma4:12b"  # A/B 2026-12-10: more specific titles than gemma3:12b, faster
 _TITLE_MODEL_OK = None
 
 

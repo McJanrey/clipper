@@ -27,7 +27,7 @@ GPU: no cloud services and no per-clip fees.
 
 ## Stack
 Python 3.13 runtime in `%LOCALAPPDATA%\Clipper\runtime` - FastAPI + vanilla-JS SPA (`web/`) -
-faster-whisper (CUDA) - Ollama (`gemma3:12b` for titles and verdicts, `llama3.1:8b` for moments) -
+faster-whisper (CUDA) - Ollama (`gemma4:12b` for titles and verdicts, `llama3.1:8b` for moments) -
 ffmpeg - streamlink - yt-dlp - YouTube Data / Analytics APIs (OAuth, local token).
 
 ## Layout
@@ -44,7 +44,7 @@ docs/               design notes and story formula
 ## Run
 - Desktop shortcut: `runtime\Scripts\pythonw.exe app.py`. Windows Startup uses `app.py --tray`.
 - Tests: `"%LOCALAPPDATA%\Clipper\runtime\Scripts\python.exe" -m pytest -q tests`
-- Needs Ollama running with the two models above (`ollama pull gemma3:12b`, `ollama pull llama3.1:8b`).
+- Needs Ollama running with the two models above (`ollama pull gemma4:12b`, `ollama pull llama3.1:8b`).
 
 ## Data (not in git)
 `clips/` holds projects, sources, the schedule, autopost state, reel notes and logs.
