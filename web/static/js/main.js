@@ -3,7 +3,7 @@ import { h, $, api, icon, clear, toast, errorState } from "./core.js";
 // [id, label, icon, href]; a plain string is a section label
 const NAV = [
   "Create", ["home", "Home", "home", "#/"],
-  "Library", ["projects", "Projects", "folder", "#/projects"], ["sources", "Sources", "tv", "#/sources"],
+  "Library", ["projects", "Projects", "folder", "#/projects"], ["sources", "Sources", "tv", "#/sources"], ["reels", "Reels", "link", "#/reels"],
   "Live", ["live", "Live", "radio", "#/live"],
   "More", ["settings", "Settings", "settings", "#/settings"],
 ];
@@ -13,6 +13,7 @@ const ROUTES = [
   [/^#\/project\/([^/]+)$/, "projects", () => import("./project.js"), "Project"],
   [/^#\/clip\/([^/]+)\/([^/]+)$/, "projects", () => import("./editor.js"), "Clip"],
   [/^#\/sources$/, "sources", () => import("./sources.js")],
+  [/^#\/reels$/, "reels", () => import("./reels.js")],
   [/^#\/live$/, "live", () => import("./live.js")],
   [/^#\/settings$/, "settings", () => import("./settings.js")],
 ];

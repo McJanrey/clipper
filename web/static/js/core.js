@@ -72,14 +72,14 @@ export function toast(msg, kind = "ok") {
   host.append(t);
   setTimeout(() => t.remove(), kind === "error" ? 6000 : 3200);
 }
-export async function copyText(text, what) {
+export async function copyText(text, what, message) {
   try {
     if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
     else {
       const ta = h("textarea", { value: text, style: { position: "fixed", opacity: "0" } });
       document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove();
     }
-    toast(`${what} copied`);
+    toast(message || `${what} copied`);
   } catch { toast("Copy failed", "error"); }
 }
 

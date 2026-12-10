@@ -22,7 +22,9 @@ export function projectCard(p, { onChange } = {}) {
   card.append(link, thumbEl(p.thumbnail, "film", p.duration), h("span", { class: "stat" }, h("span", { class: "chip" }, h("i", { class: `status-dot ${dot}` }), label)),
     h("div", { class: "tools" }, more),
     h("div", { class: "body" }, h("h3", null, p.title),
-      h("div", { class: "meta" }, h("span", { class: "num" }, `${p.clip_count} ${p.clip_count === 1 ? "clip" : "clips"}`), h("span", null, fmtDate(p.created)))));
+      h("div", { class: "meta" }, h("span", { class: "num" }, `${p.clip_count} ${p.clip_count === 1 ? "clip" : "clips"}`),
+        p.deletes_in_days != null ? h("span", { class: "num", title: "Done projects are deleted after 30 days. Clips scheduled on YouTube stay until they go public." }, p.deletes_in_days ? `deletes in ${p.deletes_in_days}d` : "deletes today") : null,
+        h("span", null, fmtDate(p.created)))));
   return card;
 }
 

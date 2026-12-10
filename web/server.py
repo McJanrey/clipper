@@ -46,6 +46,7 @@ from clipper import drive as DR
 from clipper import updater as UPD
 from clipper import autopost as AP
 from clipper import overlays as OV
+from clipper import retention as RET
 from clipper.pick import has_profanity, is_ad_read
 from clipper.captions import TEMPLATE_NAMES, CAPTION_PRESETS
 
@@ -987,8 +988,10 @@ def clip_export(job_id: str, fname: str):
 @app.get("/api/projects")
 def projects_list():
     items = PRJ.list_projects(str(JOBS_DIR))
+    now = time.time()
     for it in items:
         it["status"] = _live_status(it)
+        it["deletes_in_days"] = RET.days_left(it.get("done_at"), now) if it["status"] == "done" else None
     return items
 
 
@@ -1421,6 +1424,60 @@ def _live_shutdown():
         LIVE.shutdown()
 
 
+REELS = None
+
+
+def reels():
+    """Reel-notes store + worker, created on first use. Transcribing shares RUN_LOCK with clip jobs."""
+    global REELS
+    if REELS is None:
+        from clipper import reelnotes as RN
+        store = RN.Store(SETTINGS_DIR / "reels")
+        store.requeue_stale()  # a restart mid-link leaves it "working"
+        REELS = (RN.Worker(store, RN.Deps(RUN_LOCK)), store)
+    return REELS
+
+
+@app.post("/api/reels")
+def reels_add(body: dict):
+    from clipper import reelnotes as RN
+    worker, store = reels()
+    urls = body.get("urls")
+    text = " ".join(urls) if isinstance(urls, list) else str(urls or "")
+    n = store.add(RN.filter_links(text, limit=RN.MAX_URLS))
+    worker.kick()
+    return {"queued": n}
+
+
+@app.get("/api/reels")
+def reels_list():
+    from clipper import reelnotes as RN
+    worker, store = reels()
+    worker.kick()
+    rows = store.load()
+    keys = {}
+    for r in rows:
+        k = RN.tool_key(r.get("tool")) if r.get("status") == "done" else ""
+        if k:
+            keys[k] = keys.get(k, 0) + 1
+    items = [{**{k: v for k, v in r.items() if k not in ("transcript", "caption")},
+              "same_tool": max(0, keys.get(RN.tool_key(r.get("tool")), 1) - 1) if r.get("status") == "done" else 0}
+             for r in rows]
+    return {"items": items, "worker": worker.state()}
+
+
+@app.get("/api/reels/export")
+def reels_export(only: str = ""):
+    _, store = reels()
+    text, n = store.export(only == "new")
+    return PlainTextResponse(text, headers={"X-Notes": str(n)})
+
+
+@app.delete("/api/reels/{rid}")
+def reels_delete(rid: str):
+    return {"deleted": True} if reels()[1].delete(rid) else _err("note not found", 404)
+
+
 @app.get("/api/live")
 def live_status():
     return live().status()
@@ -1689,11 +1746,23 @@ def _autopost_run():
         AP_LOCK.release()
 
 
+def _retention_run():
+    """Delete done projects after 30 days and published Shorts' local files (clipper/retention.py)."""
+    try:
+        done = RET.apply(str(JOBS_DIR), YTS.load_schedule(str(SOURCES_DIR)),
+                         log=str(JOBS_DIR.parent / "retention.log"))
+        if done["clips"] or done["projects"]:
+            print(f"[retention] deleted {len(done['clips'])} clips, {len(done['projects'])} projects", flush=True)
+    except Exception as e:  # noqa: BLE001 - cleanup must never stop the timer
+        print(f"[retention] failed: {e}", flush=True)
+
+
 def _autopost_timer(interval_s=3600):
     def loop():
         time.sleep(120)  # let the app settle first
         while True:
             _autopost_run()
+            _retention_run()
             time.sleep(interval_s)
     threading.Thread(target=loop, daemon=True, name="autopost").start()
 

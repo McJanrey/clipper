@@ -65,7 +65,10 @@ def summary(base, pid):
     return {"id": pid, "title": m.get("title") or pid, "source": m.get("source", ""),
             "thumbnail": thumb, "duration": m.get("duration", 0), "created": m.get("created", 0),
             "status": m.get("status", "unknown"), "clip_count": len(clips) or m.get("clip_count", 0),
-            "mode": m.get("mode", ""), "source_slug": m.get("source_slug", "")}
+            "mode": m.get("mode", ""), "source_slug": m.get("source_slug", ""),
+            # finish time for the 30-day cleanup; retention.py stamps it, meta's last write until then
+            "done_at": m.get("done_at") or (os.path.getmtime(os.path.join(pdir, "meta.json"))
+                                            if m.get("status") == "done" else None)}
 
 
 def list_projects(base):
