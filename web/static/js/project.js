@@ -214,7 +214,7 @@ export async function render(page, pid) {
 
   // "Find every moment where ...": the server asks the local LLM, renders matches as new clips, progress shows in the usual card
   function findBox(p) {
-    if (p.mode === "live" || p.status === "running") return null;
+    if (p.mode === "live" || p.status === "running") return "";  // live sessions have no single source to cut from; "" because append(null) prints "null"
     const q = h("input", { class: "input", maxlength: 300, placeholder: "Find moments, e.g. every time he roasts a spending habit", "aria-label": "Find moments by description" });
     const go = h("button", { class: "btn", type: "submit" }, icon("search"), "Find");
     return h("form", { class: "row", style: { margin: "0 0 16px" }, onsubmit: async (e) => {
