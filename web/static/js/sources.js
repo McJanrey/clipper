@@ -1,7 +1,7 @@
 import { h, api, icon, clear, toast, modal, confirmDialog, skeletons, emptyState, errorState, store, fmtNum, switchEl } from "./core.js";
 import { projectCard } from "./projects.js";
 
-const BLANK = { name: "", channel_url: "", links: [], credit_template: "Clip from {name}, full video: {link}", hashtags: [], description_template: "{title}\n\n{credit}\n\n{hashtags}", min_s: 15, max_s: 59, min_score: 72, caption_style: "karaoke", prompt: "", notes: "", policy: "" };
+const BLANK = { name: "", channel_url: "", links: [], credit_template: "Clip from {name}, full video: {link}", hashtags: [], description_template: "{title}\n\n{credit}\n\n{hashtags}", min_s: 15, max_s: 59, min_score: 72, caption_style: "karaoke", prompt: "", notes: "", policy: "", permission: false, reframe: "auto", cam_box: null };
 
 export async function render(page) {
   let poll = null, destroyed = false;
@@ -22,8 +22,9 @@ export async function render(page) {
     if (!items.length) { list.replaceWith(h("div", { id: "empty-src" }, emptyState({ ic: "tv", title: "No sources yet", text: "A source holds the links you want to clip, the credit line, hashtags and the permission note for one channel.", action: h("button", { class: "btn primary", onclick: () => form(null) }, icon("plus"), "New source") }))); return; }
     items.forEach((p) => list.append(h("article", { class: "card scard" },
       h("div", null, h("h3", null, p.name), h("p", { class: "muted num", style: { marginTop: "2px" } }, `${p.links.length} ${p.links.length === 1 ? "link" : "links"}, ${p.min_s} to ${p.max_s} s, score ${p.min_score}+`)),
-      p.policy ? h("p", { class: "muted", style: { display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" } }, p.policy)
-        : h("span", { class: "chip" }, icon("info"), "No permission noted"),
+      p.permission ? h("span", { class: "chip" }, icon("check"), "Clipping allowed")
+        : h("span", { class: "chip" }, icon("info"), "Permission not ticked: uploads won't schedule"),
+      p.policy ? h("p", { class: "muted", style: { display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" } }, p.policy) : null,
       h("div", { class: "row wrap" },
         h("button", { class: "btn primary sm", onclick: () => run(p) }, icon("play"), "Run"),
         h("button", { class: "btn sm", onclick: () => showProjects(p) }, icon("folder"), "Clips"),
@@ -89,7 +90,10 @@ export async function render(page) {
     const mn = inp(v.min_s, { type: "number", min: 3, max: 179 }), mx = inp(v.max_s, { type: "number", min: 3, max: 179 }), sc = inp(v.min_score, { type: "number", min: 0, max: 100 });
     const cap = h("select", { class: "select" }, capIds.map((c) => h("option", { value: c }, c))); cap.value = v.caption_style;
     const prompt = inp(v.prompt, { maxlength: 500 });
-    const policy = h("textarea", { class: "textarea", rows: 3, maxlength: 1000, value: v.policy, placeholder: "Who allows clipping, the terms, a link to proof" });
+    const policy = h("textarea", { class: "textarea", rows: 3, maxlength: 1000, value: v.policy, placeholder: "Who said yes, the terms, a link to proof" });
+    const perm = h("input", { type: "checkbox", checked: !!v.permission });
+    const reframeSel = h("select", { class: "select" }, ["auto", "center", "split"].map((r) => h("option", { value: r }, r === "auto" ? "auto (faces, split when the facecam shows)" : r === "split" ? "split (facecam on top)" : "centre crop")));
+    reframeSel.value = v.reframe || "auto";
     const notes = h("textarea", { class: "textarea", rows: 3, maxlength: 2000, value: v.notes });
     const err = h("p", { class: "hint", style: { color: "#ff8a8e", whiteSpace: "pre-line" }, role: "alert" });
     const { close } = modal(h("div", { class: "dlg" }, h("h2", null, p ? `Edit ${p.name}` : "New source"),
@@ -99,12 +103,15 @@ export async function render(page) {
       f("Description template", desc, "Placeholders: {title} {hashtags} {credit}"),
       h("div", { class: "grid cols-4" }, f("Min length (s)", mn), f("Max length (s)", mx, "Capped at 179"), f("Min score", sc), f("Caption template", cap)),
       f("Steering prompt", prompt),
-      h("div", { class: "grid cols-2" }, f("Clipping permission", policy, "Shown on the source card"), f("Notes", notes)),
+      h("label", { class: "row", style: { alignItems: "flex-start", gap: "10px" } }, perm, h("span", { class: "muted", style: { fontSize: "13px" } }, "Clipping is allowed. Uploads are not scheduled until this is ticked. This does not block rendering.")),
+      h("div", { class: "grid cols-2" }, f("Permission notes", policy, "Who said yes, link to proof"), f("Notes", notes)),
+      f("Layout", reframeSel, "Auto follows the face. Split puts a facecam on top and the gameplay below, when the facecam box is set."),
       err,
       h("div", { class: "foot" }, h("button", { class: "btn", onclick: () => close() }, "Cancel"), h("button", { class: "btn primary", onclick: async (e) => {
         const btn = e.currentTarget; btn.setAttribute("aria-busy", "true");
         const body = { name: name.value, channel_url: channel.value.trim(), links: links.value.split("\n"), credit_template: credit.value, hashtags: tags.value, description_template: desc.value,
-          min_s: mn.value, max_s: mx.value, min_score: sc.value, caption_style: cap.value, prompt: prompt.value, policy: policy.value, notes: notes.value, time_spent_min: p ? p.time_spent_min : 0 };
+          min_s: mn.value, max_s: mx.value, min_score: sc.value, caption_style: cap.value, prompt: prompt.value, policy: policy.value, notes: notes.value, time_spent_min: p ? p.time_spent_min : 0,
+          permission: perm.checked, reframe: reframeSel.value, cam_box: p ? p.cam_box : null };
         try { await api(p ? `/api/sources/${p.slug}` : "/api/sources", { method: p ? "PUT" : "POST", body }); close(); toast("Source saved"); render(clear(page)); }
         catch (er) { err.textContent = er.message.split(", ").join("\n"); btn.removeAttribute("aria-busy"); }
       } }, "Save source"))), { wide: true, label: "Source profile" });

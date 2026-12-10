@@ -146,7 +146,11 @@ def validate_profile(data):
         "caption_style": cap,
         "prompt": _text(data.get("prompt"), 500, "Steering prompt", errs),
         "notes": _text(data.get("notes"), 2000, "Notes", errs),
-        "policy": _text(data.get("policy"), 1000, "Clipping permission/policy", errs),
+        "policy": _text(data.get("policy"), 1000, "Permission notes (who said yes, link)", errs),
+        # same gate as live channels: uploads are not scheduled until the owner ticks "clipping is allowed"
+        "permission": bool(data.get("permission")),
+        "reframe": data.get("reframe") if data.get("reframe") in ("auto", "center", "split") else "auto",
+        "cam_box": _box(data.get("cam_box")),
         "time_spent_min": _int(data.get("time_spent_min"), 0, 10_000_000, 0, "Time spent", errs),
     }
     return clean, errs
@@ -171,6 +175,17 @@ def list_profiles(d):
     return out
 
 
+def _box(v):
+    """Normalised facecam box {x,y,w,h} (0-1) or None."""
+    from .layout import clamp_box
+    if not isinstance(v, dict):
+        return None
+    try:
+        return clamp_box({k: float(v[k]) for k in ("x", "y", "w", "h")})
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def get_profile(d, slug):
     if not valid_slug(slug):
         return None
@@ -180,6 +195,10 @@ def get_profile(d, slug):
         if not isinstance(p, dict):  # some other .json in the folder, not a profile
             return None
         p["slug"] = slug
+        # profiles saved before the permission switch: a written permission note counts as ticked
+        p.setdefault("permission", bool((p.get("policy") or "").strip()))
+        p.setdefault("reframe", "auto")
+        p.setdefault("cam_box", None)
         return p
     except (OSError, ValueError):
         return None

@@ -1209,6 +1209,7 @@ def _run_batch(batch_id: str, prof: dict):
             source=item["url"], clips=0, min_score=prof["min_score"],
             min_s=prof["min_s"], max_s=prof["max_s"], hard_cap=prof["max_s"],
             caption_style=prof["caption_style"], prompt=prof["prompt"] or None,
+            reframe=prof.get("reframe"), cam_box=prof.get("cam_box"),
             vid_title=item["url"], source_slug=prof["slug"],
             llm_model=os.environ.get("CLIPPER_LLM_MODEL", "llama3.1:8b"),
         )
@@ -1491,12 +1492,16 @@ YT_JOBS: dict[str, dict] = {}
 
 
 def _schedule_gate(pid: str) -> "str | None":
-    """Reason this project's clips may not be scheduled (live channel without confirmed permission), else None."""
+    """Reason this project's clips may not be scheduled (live channel or source without confirmed permission), else None."""
     pdir = PRJ.project_dir(str(JOBS_DIR), pid)
     try:
         meta = json.loads((Path(pdir) / "meta.json").read_text(encoding="utf-8")) if pdir else {}
     except (OSError, ValueError):
         meta = {}
+    if meta.get("mode") != "live" and meta.get("source_slug"):
+        prof = SRC.get_profile(SOURCES_DIR, meta["source_slug"])
+        if prof and not prof.get("permission"):
+            return f"Clipping permission is not confirmed for {prof.get('name', meta['source_slug'])}. Tick it on the Sources page first."
     return YTS.permission_error(meta, live().wl.channels if meta.get("mode") == "live" else {})
 
 
