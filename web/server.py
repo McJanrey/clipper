@@ -1813,8 +1813,9 @@ def _autopost_candidates():
                 words = json.loads((pdir / f"{c.get('base') or Path(c['file']).stem}.edit.json").read_text(encoding="utf-8")).get("words", [])
             except (OSError, ValueError):
                 words = []
-            if is_ad_read(" ".join(w.get("word", "") for w in words)):
-                continue
+            said = " ".join(w.get("word", "") for w in words)
+            if is_ad_read(said) or (c.get("dup_check") or {}).get("verdict") == "duplicate":
+                continue  # a duplicate's storyline sibling (same family) still gets through
             try:  # live-session clips: when it finished rendering, for the post-first slot
                 live_at = (pdir / c["file"]).stat().st_mtime if m.get("mode") == "live" else 0
             except OSError:
@@ -1824,9 +1825,36 @@ def _autopost_candidates():
                         "family": f"{pid}/{AP.family_key(Path(c.get('storyline_of') or c.get('base') or c['file']).stem)}",
                         "version": c.get("version") or 1, "storyline": bool(c.get("storyline")),
                         "session": c.get("session") or "", "live_at": live_at,
+                        "said": said[:1500], "dup_checked": bool(c.get("dup_check")),
                         "created": m.get("created") or 0, "uploader": m.get("uploader", ""),
                         "source": m.get("source_slug", "")})
     return out
+
+
+def _dup_check(c, now):
+    """True when 3+ other channels already posted this moment in the last 48 h: the clip is marked
+    (clips.json dup_check) and skipped. One search.list (100 units), 8 a day; past the cap or on any
+    search error the clip goes out unchecked. A storyline version is never checked."""
+    if c.get("storyline") or c["dup_checked"] or not c.get("uploader") or not c.get("said"):
+        return False
+    st = AP.load(str(SOURCES_DIR))
+    words = AP.dup_keywords(f"{c['title']} {c['said']}")
+    if AP.dup_left(st, now) <= 0 or len(words) < 2:
+        return False
+    try:
+        res = YTS.search_recent(f"{c['uploader']} {' '.join(words)}", now)
+    except (YTS.YTError, httpx.HTTPError):
+        return False
+    AP.dup_spend(st, now)
+    AP.save(str(SOURCES_DIR), st)
+    d = {"at": int(now.timestamp()), **AP.dup_verdict(res, c["uploader"], words, YTS.status().get("channel") or "")}
+    pid, _, fname = c["clip_file"].partition("/")
+    clips = PRJ.load_clips(str(JOBS_DIR / pid))
+    i = PRJ.find_clip(clips, fname)
+    if i >= 0:
+        clips[i]["dup_check"] = d
+        PRJ.save_clips(str(JOBS_DIR / pid), clips)
+    return d["verdict"] == "duplicate"
 
 
 def _autopost_run():
@@ -1838,8 +1866,11 @@ def _autopost_run():
     AP_STATE["running"] = True
     try:
         ap_st = AP.load(str(SOURCES_DIR))
-        todo = AP.plan(ap_st, datetime.now(timezone.utc),
-                       YTS.load_schedule(str(SOURCES_DIR)), _autopost_candidates())
+        now = datetime.now(timezone.utc)
+        for _ in range(AP.DUP_CAP + 1):  # a duplicate drops out of the candidates, so re-plan until none is left
+            todo = AP.plan(ap_st, now, YTS.load_schedule(str(SOURCES_DIR)), _autopost_candidates())
+            if not [1 for c, _s in todo if _dup_check(c, now)]:
+                break
         if todo:
             st = YTS.status()
             if not (st["connected"] and st["can_upload"]):
@@ -1883,20 +1914,65 @@ def _autopost_learn():
     if time.time() - (st.get("learned_at") or 0) < 86400 or not YTS.status().get("connected"):
         return
     try:
-        creator_of = {}
+        creator_of, ours = {}, set()
         for r in YTS.load_schedule(str(SOURCES_DIR)):
+            ours.add(r.get("video_id"))
             try:
                 m = json.loads((JOBS_DIR / r["clip_file"].split("/")[0] / "meta.json").read_text(encoding="utf-8"))
                 creator_of[r.get("video_id")] = m.get("uploader", "")
             except (OSError, ValueError, KeyError):
                 pass
-        shorts = YTS._fetch_shorts(YTS._channel()["uploads"])
-        st["weights"] = {**(st.get("weights") or {}), **AP.learn_weights(shorts, creator_of, datetime.now(timezone.utc))}
+        # only Clipper's own uploads: personal videos on the channel would teach the wrong titles/hours
+        shorts = [s for s in YTS._fetch_shorts(YTS._channel()["uploads"]) if s["id"] in ours]
+        now = datetime.now(timezone.utc)
+        st = AP.load(str(SOURCES_DIR))  # fresh: a run may have saved dup counters / fast sessions meanwhile
+        st["weights"] = {**(st.get("weights") or {}), **AP.learn_weights(shorts, creator_of, now)}
+        st["hour_weights"] = AP.learn_hour_weights(shorts, now)
+        st["title_examples"] = AP.title_examples(shorts, now)
         st["learned_at"] = int(time.time())
         AP.save(str(SOURCES_DIR), st)
-        print(f"[autopost] creator weights {st['weights']}", flush=True)
+        print(f"[autopost] creator weights {st['weights']} hours {st['hour_weights']}", flush=True)
     except Exception as e:  # noqa: BLE001 - learning must never stop posting
         print(f"[autopost] learn failed: {e}", flush=True)
+        return
+    try:
+        _autopost_review(shorts, creator_of, now)
+    except Exception as e:  # noqa: BLE001
+        print(f"[autopost] review failed: {e}", flush=True)
+
+
+def _clip_facts(clip_file):
+    """What we knew about a clip when we posted it (its project may be gone: then nothing)."""
+    pid, _, fname = clip_file.partition("/")
+    clips = PRJ.load_clips(str(JOBS_DIR / pid))
+    i = PRJ.find_clip(clips, fname)
+    if i < 0:
+        return {}
+    c = clips[i]
+    return {"score": c.get("score"), "duration": c.get("duration"), "storyline": bool(c.get("storyline")),
+            "voice": bool(c.get("voice_intro")), "has_verdict": bool(c.get("verdict"))}
+
+
+def _autopost_review(shorts, creator_of, now):
+    """Append a results row to reviews.jsonl for each scheduled Short that has been public 48 h (data only)."""
+    d = str(SOURCES_DIR)
+    done = {r.get("video_id") for r in AP.load_reviews(d)}
+    due, med = AP.review_due(YTS.load_schedule(d), shorts, done, now)
+    if not due:
+        return
+    ids, retention, subs = [s["id"] for _, s in due], {}, {}
+    for fn, out in ((YTS._retention, retention), (YTS._subs_gained, subs)):
+        try:
+            out.update(fn(ids))
+        except (YTS.YTError, httpx.HTTPError) as e:  # a row without these numbers still helps
+            print(f"[autopost] review: {e}", flush=True)
+    AP.append_reviews(d, AP.build_reviews(due, med, retention, subs, creator_of,
+                                          {i["clip_file"]: _clip_facts(i["clip_file"]) for i, _ in due}, now))
+
+
+@app.get("/api/reviews")
+def reviews_get():
+    return AP.load_reviews(str(SOURCES_DIR), 20)[::-1]
 
 
 def _autopost_timer(interval_s=3600):

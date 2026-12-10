@@ -309,6 +309,16 @@ def _fetch_shorts(uploads):
     return shorts
 
 
+def search_recent(q, now=None, hours=48):
+    """Short videos matching q published in the last `hours` h: [{title, description, channel}].
+    search.list costs 100 quota units a call, so callers cap how many they make."""
+    now = now or datetime.now(timezone.utc)
+    j = _get(f"{YT}/search", {"part": "snippet", "type": "video", "videoDuration": "short", "q": q, "maxResults": 10,
+                              "publishedAfter": _iso(now - timedelta(hours=hours))}, "YouTube Data API v3")
+    return [{"title": sn.get("title", ""), "description": sn.get("description", ""), "channel": sn.get("channelTitle", "")}
+            for sn in (it.get("snippet") or {} for it in j.get("items") or [])]
+
+
 def _subs_gained(ids):
     out = {}
     for i in range(0, len(ids), 200):

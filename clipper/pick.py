@@ -204,6 +204,21 @@ def is_dupe_title(title, existing, ratio=0.8):
     return False
 
 
+def _style_block():
+    """Titles that did well / badly on our channel, from the daily learn (autopost.json). '' until it has data."""
+    d = os.environ.get("CLIPPER_SOURCES_DIR") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "clips", "sources")
+    try:
+        with open(os.path.join(d, "autopost.json"), encoding="utf-8") as f:
+            ex = json.load(f).get("title_examples") or {}
+        good, bad = [str(t)[:70] for t in ex.get("good") or []][:5], [str(t)[:70] for t in ex.get("bad") or []][:5]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return ""
+    if not good:
+        return ""
+    return ("\n\nTitles that worked on this channel: " + " | ".join(good)
+            + ("\nTitles that flopped: " + " | ".join(bad) if bad else "") + "\n(Learn the style, never copy them.)")
+
+
 def _avoid_block(existing, strong=False):
     titles = [t for t in (existing or []) if str(t).strip()][-AVOID_CAP:]
     if not titles:
@@ -329,6 +344,7 @@ def _ask(model, transcript, min_s, max_s, temperature, extra_prompt=None, contex
         + focus
         + _ctx_block(context)
         + _avoid_block(avoid)
+        + _style_block()
         + "\n\nTRANSCRIPT:\n"
         + transcript
         + "\n\nReturn the JSON now."
@@ -466,7 +482,7 @@ def title_for(model, snippet: str, seed: int = 0, temperature: float = 0.7,
         'First write "what": ONE plain sentence on what actually happens in this clip. Then write 5'
         ' different "titles" for it, each a different angle.' + HOOK_RULE + NO_SWEAR
         + ' Return JSON only: {"what":"...","titles":["...","...","...","...","..."]}' + _ctx_block(context)
-        + _avoid_block(avoid, strong) + "\n\nTranscript:\n" + snippet[:900]
+        + _avoid_block(avoid, strong) + _style_block() + "\n\nTranscript:\n" + snippet[:900]
     )
     cands = []  # the old batch title only stands in when the LLM gives nothing (it is the weak one)
     try:

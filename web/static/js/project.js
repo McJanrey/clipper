@@ -150,7 +150,10 @@ export function clipCard(pid, fam, onChange) {
   const about = c.reason && c.reason !== "interval" && !c.reason.startsWith("edited") ? h("p", { class: "about" }, c.reason) : null;
   const why = c.score_reason && c.score_reason !== c.reason && s > 0 ? h("p", { class: "why" }, h("b", null, `Why ${s}: `), c.score_reason) : null;
 
-  return h("article", { class: "clip" }, media, h("div", { class: "body" }, h("h3", { title: c.title }, c.title || "Clip"), about, why, bars,
+  const dup = c.dup_check && c.dup_check.verdict === "duplicate"
+    ? h("div", { class: "row wrap" }, h("span", { class: "chip neg", title: "Other channels already posted this moment in the last 48 hours, so auto-post skipped it." }, `Already posted by ${c.dup_check.hits} channels`)) : null;
+
+  return h("article", { class: "clip" }, media, h("div", { class: "body" }, h("h3", { title: c.title }, c.title || "Clip"), dup, about, why, bars,
     h("div", { class: "faint num", style: { fontSize: "12px" } }, `${fmtTime(c.start)} to ${fmtTime(c.end)} in source`),
     h("div", { class: "acts" }, h("a", { class: "btn sm", href: `#/clip/${encodeURIComponent(pid)}/${encodeURIComponent(c.file)}` }, icon("pencil"), "Edit"), dl, cp, sch, del)));
 }

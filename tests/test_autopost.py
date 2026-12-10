@@ -172,3 +172,88 @@ class FastSlot(unittest.TestCase):
         fresh = self.live(2, "s2")
         self.assertFalse(any(c.get("fast") for c, _ in AP.plan({**ON, "fast_sessions": ["s2"]}, NOW, [], [fresh])))
         self.assertTrue(any(c.get("fast") for c, _ in AP.plan(ON, NOW, [], [fresh])))
+
+
+def _shorts(n, hour_views, now=NOW):
+    """n Shorts 3+ days old; publish hour (UTC) i % len(hour_views) gets that many views."""
+    out = []
+    for i in range(n):
+        h = i % len(hour_views)
+        at = (now.replace(hour=h, minute=0, second=0) - __import__("datetime").timedelta(days=3 + i // 24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        out.append({"id": f"v{i}", "title": f"T{i}", "views": hour_views[h], "at": at})
+    return out
+
+
+class DuplicateCheck(unittest.TestCase):
+    def test_keywords_longest_and_unique(self):
+        w = AP.dup_keywords("he said that really terrible terrible decision about nothing, absolutely", 3)
+        self.assertEqual(w, ["absolutely", "terrible", "decision"])
+
+    def test_verdict_needs_three_other_channels_with_creator_and_two_words(self):
+        mk = lambda ch, t: {"channel": ch, "title": t, "description": ""}  # noqa: E731
+        res = [mk("A", "Caleb Hammer terrible decision"), mk("B", "caleb hammer terrible decision clip"),
+               mk("Me", "Caleb Hammer terrible decision"), mk("C", "terrible decision, no creator"),
+               mk("D", "Caleb Hammer terrible only")]
+        got = AP.dup_verdict(res, "Caleb Hammer", ["terrible", "decision"], "Me")
+        self.assertEqual(got, {"hits": 2, "verdict": "ok"})
+        res.append(mk("E", "Caleb Hammer terrible decision again"))
+        self.assertEqual(AP.dup_verdict(res, "Caleb Hammer", ["terrible", "decision"], "Me")["verdict"], "duplicate")
+
+    def test_daily_search_cap_resets_each_quota_day(self):
+        st = {}
+        for _ in range(AP.DUP_CAP):
+            self.assertGreater(AP.dup_left(st, NOW), 0)
+            AP.dup_spend(st, NOW)
+        self.assertEqual(AP.dup_left(st, NOW), 0)
+        self.assertEqual(AP.dup_left(st, NOW.replace(day=3)), AP.DUP_CAP)
+
+
+class Learning(unittest.TestCase):
+    def test_hour_weights_need_60_shorts(self):
+        self.assertEqual(AP.learn_hour_weights(_shorts(59, [100] * 24), NOW), {})
+
+    def test_hour_weights_buckets_by_et_hour(self):
+        # UTC 16-18 = ET 11-13 (EST, Dec) gets 300 views, everything else 100
+        views = [300 if 16 <= h <= 18 else 100 for h in range(24)]
+        w = AP.learn_hour_weights(_shorts(72, views), NOW)
+        self.assertGreater(w["11-13"], 1.5)
+        self.assertLess(w["other"], 1.0)
+
+    def test_better_bucket_gets_first_slot_and_default_unchanged(self):
+        day = datetime(2026, 12, 2).date()
+        base = AP.slots_for(day, 3)
+        self.assertEqual(AP.slots_for(day, 3, {}), base)
+        hw = {AP.hour_bucket(base[-1]): 2.0}
+        self.assertEqual(AP.slots_for(day, 3, hw)[0], base[-1])
+        self.assertEqual(AP.slots_for(day, 3, {"other": 1.0}), base)  # equal weights keep the rotation
+
+    def test_title_examples_top_and_bottom(self):
+        s = _shorts(12, [i * 10 for i in range(24)])
+        ex = AP.title_examples(s, NOW)
+        self.assertEqual(len(ex["good"]), 5)
+        self.assertEqual(ex["good"][0], "T11")
+        self.assertEqual(ex["bad"][-1], "T0")
+        self.assertEqual(AP.title_examples(s[:9], NOW), {})
+
+
+class Reviews(unittest.TestCase):
+    def test_due_after_48h_only_and_verdict_vs_median(self):
+        shorts = [{"id": "a", "title": "A", "views": 500, "at": "2026-11-20T10:00:00Z"},
+                  {"id": "b", "title": "B", "views": 10, "at": "2026-11-20T10:00:00Z"},
+                  {"id": "c", "title": "C", "views": 50, "at": "2026-11-20T10:00:00Z"},
+                  {"id": "new", "title": "N", "views": 1, "at": "2026-12-01T10:00:00Z"}]
+        items = [{"clip_file": f"p/{k}.mp4", "video_id": k, "publish_at": "2026-11-20T10:00:00Z"} for k in ("a", "b", "c")]
+        items.append({"clip_file": "p/new.mp4", "video_id": "new", "publish_at": "2026-12-01T10:00:00Z"})
+        items.append({"clip_file": "p/s.mp4", "video_id": "a", "publish_at": "2026-12-20T10:00:00Z"})  # still scheduled
+        due, med = AP.review_due(items, shorts, {"c"}, NOW)
+        self.assertEqual([s["id"] for _, s in due], ["a", "b"])
+        self.assertEqual(med, 50)
+        rows = AP.build_reviews(due, med, {"a": 60.5}, {"a": 3}, {"a": "Caleb"}, {"p/a.mp4": {"score": 91, "storyline": False}}, NOW)
+        self.assertEqual([(r["verdict"], r["creator"], r["avg_view_pct"], r.get("score")) for r in rows],
+                         [("worked", "Caleb", 60.5, 91), ("flopped", "", None, None)])
+
+    def test_file_round_trip_is_append_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            AP.append_reviews(d, [{"video_id": "a"}])
+            AP.append_reviews(d, [{"video_id": "b"}, {"video_id": "c"}])
+            self.assertEqual([r["video_id"] for r in AP.load_reviews(d, 2)], ["b", "c"])
