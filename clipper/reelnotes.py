@@ -279,13 +279,24 @@ class Deps:
 
 
 # ---------- worker ----------
+def eta(rows, pause_s=6.5, default_s=60.0):
+    """Seconds until the queue is done: average time of the last 10 finished reels (plus the pause
+    between links) x reels left. None when nothing is left."""
+    left = sum(1 for r in rows if r.get("status") in ("queued", "working"))
+    if not left:
+        return None
+    took = [r["finished"] - r["started"] for r in rows if r.get("finished") and r.get("started")][-10:]
+    per = (sum(took) / len(took) if took else default_s) + pause_s
+    return round(left * per)
+
+
 def process(store, note, d):
     nid = note["id"]
-    store.update(nid, status="working", error="")
+    store.update(nid, status="working", error="", started=time.time())
     try:
         meta = d.meta(note["url"])
     except Exception as e:  # noqa: BLE001
-        store.update(nid, status="failed", error=str(e)[:300])
+        store.update(nid, status="failed", error=str(e)[:300], finished=time.time())
         return
     caption = meta.get("caption") or ""
     try:
@@ -296,7 +307,7 @@ def process(store, note, d):
         raw = d.digest(caption, transcript)
     except Exception:  # noqa: BLE001
         raw = None
-    store.update(nid, status="done", uploader=meta.get("uploader", ""), likes=meta.get("likes"),
+    store.update(nid, status="done", finished=time.time(), uploader=meta.get("uploader", ""), likes=meta.get("likes"),
                  duration=meta.get("duration"), caption=caption, transcript=transcript, **clean_digest(raw, caption))
 
 

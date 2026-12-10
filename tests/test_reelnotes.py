@@ -140,3 +140,13 @@ class WorkerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Eta(unittest.TestCase):
+    def test_eta(self):
+        from clipper import reelnotes as RN
+        rows = [{"status": "done", "started": 10, "finished": 50}, {"status": "done", "started": 100, "finished": 160},
+                {"status": "working"}, {"status": "queued"}, {"status": "queued"}]
+        self.assertEqual(RN.eta(rows, pause_s=0), 150)  # avg 50 s x 3 left
+        self.assertEqual(RN.eta([{"status": "queued"}], pause_s=0), 60)  # no history: default
+        self.assertIsNone(RN.eta([{"status": "done"}]))

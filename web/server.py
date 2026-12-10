@@ -1463,7 +1463,7 @@ def reels_list():
     items = [{**{k: v for k, v in r.items() if k not in ("transcript", "caption")},
               "same_tool": max(0, keys.get(RN.tool_key(r.get("tool")), 1) - 1) if r.get("status") == "done" else 0}
              for r in rows]
-    return {"items": items, "worker": worker.state()}
+    return {"items": items, "worker": worker.state(), "eta_s": RN.eta(rows)}
 
 
 @app.get("/api/reels/export")

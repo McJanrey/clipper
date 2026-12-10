@@ -44,7 +44,8 @@ export async function render(page) {
     catch (e) { clear(list).append(errorState(e.message, load)); timer = setTimeout(load, 8000); return; }
     const c = { queued: 0, working: 0, done: 0, failed: 0 };
     d.items.forEach((r) => { c[r.status] = (c[r.status] || 0) + 1; });
-    progress.textContent = d.items.length ? `${c.queued} queued, ${c.working} working, ${c.done} done, ${c.failed} failed` : "";
+    const eta = d.eta_s == null ? "" : d.eta_s < 90 ? ", about 1 min left" : d.eta_s < 5400 ? `, about ${Math.round(d.eta_s / 60)} min left` : `, about ${(d.eta_s / 3600).toFixed(1)} h left`;
+    progress.textContent = d.items.length ? `${c.queued} queued, ${c.working} working, ${c.done} done, ${c.failed} failed${eta}` : "";
     clear(list);
     if (!d.items.length) list.append(emptyState({ ic: "link", title: "No reels yet", text: "Paste some links above and press Watch them." }));
     d.items.slice().reverse().forEach((r) => list.append(card(r)));
