@@ -250,6 +250,8 @@ def update_profile(d, slug, data):
         # the resolved channel id is ours to keep, never the client's; a new channel URL means a new id
         same = str(data.get("channel_url") or "").strip() == old.get("channel_url", "")
         data = {**data, "channel_id": old.get("channel_id", "") if same else ""}
+        if "voice" not in data:  # a save that does not mention the flag keeps it
+            data["voice"] = old.get("voice")
     clean, errs = validate_profile(data)
     if errs:
         return None, errs

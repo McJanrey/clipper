@@ -212,6 +212,19 @@ class ManagerTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_session_named_after_first_stream_title(self):
+        h, m = self.h, self.m
+        h.live["foo"]["title"] = "Road to Radiant  day 3"
+        h.tick()
+        s = m.sessions[m.active["foo"]]
+        day = s["title"][-11:-1]
+        self.assertEqual(s["title"], f"Road to Radiant day 3 (foo, {day})")
+        h.live["foo"]["title"] = "changed mid stream"
+        h.tick()
+        self.assertEqual(s["stream_title"], "Road to Radiant day 3")
+        meta = json.load(open(os.path.join(m.project_dir(s), "meta.json")))
+        self.assertEqual((meta["stream_title"], meta["title"]), (s["stream_title"], s["title"]))
+
     def test_full_cycle_and_cleanup(self):
         h, m = self.h, self.m
         h.tick()
@@ -226,10 +239,10 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(m.sessions[sid]["clip_count"], 1)
         pdir = m.project_dir(m.sessions[sid])
         self.assertTrue(os.path.exists(os.path.join(pdir, "01_score80_x.mp4")))
-        # source span kept (clip 1010-1040 +/- 20 s) so the clip can be reframed after the raw chunk is gone
+        # source span kept (clip 1010-1040 +/- SPAN_PAD s) so the clip can be reframed after the raw chunk is gone
         e = json.load(open(os.path.join(pdir, "clips.json")))[0]
-        self.assertEqual(e["span"], {"file": "01_score80_x.span.mp4", "words": "01_score80_x.span.json", "t0": 990.0, "t1": 1060.0})
-        self.assertEqual(h.spans[0][1:], (990.0, 70.0))
+        self.assertEqual(e["span"], {"file": "01_score80_x.span.mp4", "words": "01_score80_x.span.json", "t0": 920.0, "t1": 1130.0})
+        self.assertEqual(h.spans[0][1:], (920.0, 210.0))
         self.assertTrue(os.path.exists(os.path.join(pdir, "01_score80_x.span.mp4")))
         h.live.clear()
         h.tick()

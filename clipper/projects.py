@@ -7,6 +7,9 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import sys
+import time
 import zipfile
 
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -81,6 +84,50 @@ def list_projects(base):
             out.append(s)
     out.sort(key=lambda m: m.get("created", 0), reverse=True)
     return out
+
+
+def unnamed(title):
+    """True for a title that is really a URL, a query string or a bare video id."""
+    t = str(title or "").strip()
+    return not t or t.startswith(("http://", "https://", "www.")) or "watch?v=" in t or (
+        bool(re.fullmatch(r"[A-Za-z0-9_-]{11}", t)) and not t.isalpha())
+
+
+def backfill_titles(base, run=subprocess.run, timeout=30):
+    """One-off, idempotent: name old projects after what the video/stream was called (meta "title_fixed").
+    URL projects with an unnamed title ask yt-dlp (failures ignored, retried next start); live projects
+    use meta "stream_title" when present. Returns the number of projects renamed."""
+    n = 0
+    if not os.path.isdir(base):
+        return 0
+    for pid in sorted(os.listdir(base)):
+        pdir = project_dir(base, pid)
+        if not pdir:
+            continue
+        mp = os.path.join(pdir, "meta.json")
+        m = _read(mp, {})
+        if not isinstance(m, dict) or m.get("title_fixed"):
+            continue
+        t = ""
+        if m.get("mode") == "live":
+            st = " ".join(str(m.get("stream_title") or "").split())
+            if st:
+                day = time.strftime("%Y-%m-%d", time.localtime(m.get("created") or 0))
+                t = f"{st[:100]} ({m.get('uploader', '')}, {day})"
+        elif str(m.get("source", "")).lower().startswith(("http://", "https://")) and unnamed(m.get("title")):
+            try:
+                r = run([sys.executable, "-m", "yt_dlp", "--no-warnings", "--no-playlist", "--skip-download",
+                         "--print", "title", m["source"]], capture_output=True, text=True, timeout=timeout,
+                        creationflags=0x08000000 if os.name == "nt" else 0)
+                t = " ".join((r.stdout or "").split())[:120] if r.returncode == 0 else ""
+            except (OSError, subprocess.SubprocessError):
+                t = ""
+        if t:
+            m["title"], m["title_fixed"] = t, True
+            with open(mp, "w", encoding="utf-8") as f:
+                json.dump(m, f)
+            n += 1
+    return n
 
 
 def rename(base, pid, title):

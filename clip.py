@@ -20,7 +20,7 @@ from clipper.detect import detect_clips, interval_clips
 from clipper.render import render_all
 from clipper import brand as BRAND
 from clipper.layout import ASPECTS
-from clipper.fetch import is_url, download
+from clipper.fetch import is_url, download, title_of
 from clipper.sources import cap_clips
 
 
@@ -105,6 +105,9 @@ def main():
     base = os.path.splitext(os.path.basename(source))[0]
     out_dir = args.out or os.path.join("clips", base)
     os.makedirs(out_dir, exist_ok=True)
+    if is_url(args.input) and title_of(source):  # the web app names the project after the video
+        with open(os.path.join(out_dir, "source_title.txt"), "w", encoding="utf-8") as f:
+            f.write(title_of(source))
 
     t0 = time.time()
     words, duration, wav = transcribe(source, args.model, prefer_cuda=not args.no_cuda)

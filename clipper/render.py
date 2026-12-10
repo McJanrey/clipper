@@ -36,6 +36,16 @@ def probe(video):
     return int(v["width"]), int(v["height"]), any(s["codec_type"] == "audio" for s in streams)
 
 
+def source_len(video):
+    """Seconds of footage in the source file, 0.0 when unknown."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                            video], capture_output=True, text=True)
+        return float(r.stdout.strip())
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 0.0
+
+
 def file_name(base, aspect, primary):
     return f"{base}.mp4" if aspect == primary else f"{base}_{L.ASPECT_TAG[aspect]}.mp4"
 
@@ -137,13 +147,17 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
     stats_out = on_out(clip.get("stats")) if clip.get("show_stats", True) else []
     bridges_out = on_out(clip.get("bridges"))
     verdict = clip.get("verdict") if clip.get("show_verdict", True) else None
-    voice, vtmp = [], None  # our spoken lines (opt-in per clip, only when TTS is available)
+    voice, vtmp, tail, foot = [], None, 0.0, 0.0  # tail: seconds added after the clip for the spoken verdict
+    # our spoken lines (opt-in per clip, only when TTS is available)
     if clip.get("show_voice") and VO.available():
         vtmp = tempfile.mkdtemp(prefix="clipper_voice_")
         try:
             voice = VO.prepare(clip, verdict, out_dur, vtmp)
         except Exception as e:  # noqa: BLE001 - the voice must never kill a render
             print(f"[voice] skipped ({e})", flush=True)
+        tail = VO.tail_len(voice, out_dur)
+        if tail:  # live source past the clip end keeps playing under the verdict, else the last frame freezes
+            foot = max(0.0, min(tail, source_len(os.path.abspath(video)) - end))
         card = VO.intro_card(voice)
         if card:
             bridges_out = bridges_out + [card]
@@ -154,6 +168,15 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
     uses = [u for u in E.sfx_uses(mapped) if SFX.path_for(u[1])]
     sounds = list(dict.fromkeys(u[1] for u in uses))
     dur = end - start
+    verdict_at = out_dur if tail else None
+    out_dur += tail
+    keep_in, dur_in = list(keep), dur
+    if foot > 0.05:  # tail footage joins the last kept range (or becomes one)
+        dur_in = dur + foot
+        if keep_in[-1][1] >= dur - 0.001:
+            keep_in[-1] = (keep_in[-1][0], dur_in)
+        else:
+            keep_in.append((dur, dur_in))
 
     # face track once (CPU), reused for every aspect
     track, divs, cam, reframe_used = None, [], cam_box and L.clamp_box(cam_box), "center"
@@ -216,11 +239,14 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
             f.write(build_ass(rw, 0.0, out_dur, title=clip.get("title") if title else None,
                               preset=caption_style, aspect=aspect, style=style, brand=brand,
                               band=bool(title and shot_info.get("overlay")),
-                              stats=stats_out, verdict=verdict, bridges=bridges_out))
+                              stats=stats_out, verdict=verdict, bridges=bridges_out, verdict_at=verdict_at))
         st = video_chain(aspect, sw, sh, reframe_used, keys, cam, game, crop_path, comp)
         st[-1] = st[-1].replace("[v0]", "[v1]")
-        cst, vl, al = cut_chain(keep, dur, has_audio)
+        cst, vl, al = cut_chain(keep_in, dur_in, has_audio)
         st += cst
+        if tail - foot > 0.05:  # no footage past the clip end: hold the last frame through the tail
+            st.append(f"{vl}tpad=stop_mode=clone:stop_duration={tail - foot:.3f}[vt]")
+            vl = "[vt]"
         if zexpr:  # after crop+cuts, before captions/logo so they stay unzoomed
             st += E.zoom_chain(vl, "[vz]", ow, oh, zexpr, *E.zoom_anchor(mapped))
             vl = "[vz]"
@@ -230,7 +256,7 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
             st += logo_chain(brand, aspect, "[vs]", "[vo]")
             vlabel = "[vo]"
         name = file_name(base, aspect, primary)
-        cmd = ["ffmpeg", "-y", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", os.path.abspath(video)]
+        cmd = ["ffmpeg", "-y", "-ss", f"{start:.3f}", "-t", f"{dur_in:.3f}", "-i", os.path.abspath(video)]
         if logo:
             cmd += ["-i", logo]
         for sid in sounds:  # sfx inputs come after the logo, so the logo stays [1:v]

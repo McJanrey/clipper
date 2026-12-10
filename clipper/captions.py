@@ -161,7 +161,7 @@ def _static(grp, clip_start, clip_end, p):
 def build_ass(words, clip_start: float, clip_end: float, title: str | None = None,
               preset: str = "karaoke", aspect: str = "9:16", style: dict | None = None,
               brand: dict | None = None, band: bool = False, stats=None, verdict=None,
-              bridges=None) -> str:
+              bridges=None, verdict_at=None) -> str:
     """Return ASS text for one aspect canvas. `words` and the clip range must be on the
     same timeline (render remaps them after silence/filler cuts). Optional hook title is
     boxed at the top for the whole clip. `band` lays a full-width bar behind it that hides a
@@ -189,7 +189,7 @@ def build_ass(words, clip_start: float, clip_end: float, title: str | None = Non
             evs = _per_word(grp, clip_start, clip_end, p, hype=mode == "hype", box=mode == "box")
         for s, e, text in evs:
             lines.append(f"Dialogue: 0,{_fmt(s)},{_fmt(e)},Pop,0,0,0,,{text}")
-    lines += card_events(aspect, clip_end - clip_start, stats, verdict, bridges)
+    lines += card_events(aspect, clip_end - clip_start, stats, verdict, bridges, verdict_at)
     return _header(aspect, p) + "\n".join(lines) + "\n"
 
 
@@ -197,10 +197,11 @@ STAT_S, VERDICT_S, BRIDGE_S = 2.2, 3.0, 2.4   # on-screen seconds
 _POP = r"\fscx40\fscy40\t(0,140,\fscx105\fscy105)\t(140,220,\fscx100\fscy100)"
 
 
-def card_events(aspect, clip_len, stats=None, verdict=None, bridges=None):
+def card_events(aspect, clip_len, stats=None, verdict=None, bridges=None, verdict_at=None):
     """ASS lines for our commentary cards (times on the output timeline, seconds from clip start):
     stats [{start, label, text}] pop up green under the title; bridges [{start, text, dur?}] are yellow
-    narrator captions; verdict {verdict, question} is the black end card over the last seconds."""
+    narrator captions; verdict {verdict, question} is the black end card over the last seconds (or from
+    `verdict_at` when the spoken verdict sits on an added tail)."""
     w, h = ASPECTS.get(aspect, ASPECTS["9:16"])
     k = h / 1920
 
@@ -208,7 +209,7 @@ def card_events(aspect, clip_len, stats=None, verdict=None, bridges=None):
         return max(10, int(n * k))
 
     out = []
-    vstart = clip_len - VERDICT_S if (verdict and verdict.get("verdict") and clip_len >= 8) else clip_len
+    vstart = (clip_len - VERDICT_S if verdict_at is None else verdict_at) if (verdict and verdict.get("verdict") and clip_len >= 8) else clip_len
     for st in stats or []:
         s = max(0.0, float(st["start"]))
         if s >= min(clip_len - 0.5, vstart - 0.8):  # never under the verdict card
@@ -224,7 +225,7 @@ def card_events(aspect, clip_len, stats=None, verdict=None, bridges=None):
                rf"{{\fs{fs(74)}}}{_esc(br['text'], False)}")
         out.append(f"Dialogue: 3,{_fmt(s)},{_fmt(min(vstart, s + float(br.get('dur') or BRIDGE_S)))},Hook,0,0,0,,{txt}")
     if verdict and verdict.get("verdict") and clip_len >= 8:
-        s = clip_len - VERDICT_S
+        s = vstart
         n = len(verdict["verdict"])
         vfs = 86 if n <= 28 else 72 if n <= 44 else 60  # long verdicts shrink instead of overflowing
         txt = (rf"{{\an5\pos({w // 2},{int(h * 0.45)})\3c&H00101010&\bord{fs(24)}\shad0\fad(150,0){_POP}}}"

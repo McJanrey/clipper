@@ -133,12 +133,23 @@ def _safe_under(base: Path, *parts: str) -> Path | None:
     return rp
 
 
+def _real_title(outdir, req) -> str:
+    """Project title: what the video was called (yt-dlp title saved by clip.py) beats a URL/id placeholder."""
+    t = req.vid_title or os.path.basename(req.source) or req.source
+    if PRJ.unnamed(t):
+        try:
+            t = (outdir / "source_title.txt").read_text(encoding="utf-8").strip() or t
+        except OSError:
+            pass
+    return t
+
+
 def _write_meta(job_id: str, req: "ClipReq", status: str, clip_count: int = 0):
     outdir = JOBS_DIR / job_id
     outdir.mkdir(parents=True, exist_ok=True)
     meta = {
         "id": job_id, "source": req.source,
-        "title": req.vid_title or os.path.basename(req.source) or req.source,
+        "title": _real_title(outdir, req),
         "thumbnail": req.vid_thumb or "", "uploader": req.uploader or "",
         "duration": req.duration, "created": JOBS.get(job_id, {}).get("t0", time.time()),
         "mode": "interval" if req.interval else "viral",
@@ -1118,7 +1129,7 @@ def options():
             "caption_template_info": {k: {"mode": v["mode"], "font": v["font"]} for k, v in CAPTION_PRESETS.items()},
             "aspects": {k: {"width": w, "height": h} for k, (w, h) in LAY.ASPECTS.items()},
             "reframes": list(LAY.REFRAMES), "positions": list(LAY.POSITIONS),
-            "logo_positions": list(BRAND.LOGO_POS)}
+            "logo_positions": list(BRAND.LOGO_POS), "voice_available": VO.available()}
 
 
 @app.get("/api/settings")
@@ -1471,6 +1482,7 @@ def live() -> "LW.Manager":
 @app.on_event("startup")
 def _live_startup():
     DR.DIR = SOURCES_DIR
+    threading.Thread(target=PRJ.backfill_titles, args=(str(JOBS_DIR),), daemon=True, name="title-backfill").start()
     if os.environ.get("CLIPPER_LIVE", "1") != "0":
         DR.start_timer()
         _autopost_timer()

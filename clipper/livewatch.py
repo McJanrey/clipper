@@ -378,9 +378,11 @@ class Manager:
         now = self.clock()
         stamp = datetime.fromtimestamp(now).strftime("%Y%m%d-%H%M%S")
         sid = f"{login}-{stamp}"
+        day = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+        st_title = " ".join(str(self.status_by.get(login, {}).get("title") or "").split())[:100]  # first one stays
         s = {"id": sid, "login": login, "project_id": f"live-{sid}", "state": "live", "created": now,
-             "t0": None, "run": 0, "runs": {}, "chunks": [], "clip_count": 0, "warn": "",
-             "title": f"{login} live {datetime.fromtimestamp(now).strftime('%Y-%m-%d')}"}
+             "t0": None, "run": 0, "runs": {}, "chunks": [], "clip_count": 0, "warn": "", "stream_title": st_title,
+             "title": f"{st_title} ({login}, {day})" if st_title else f"{login} live {day}"}
         os.makedirs(os.path.join(self.sdir(sid), "raw"), exist_ok=True)
         pdir = self.project_dir(s)
         os.makedirs(pdir, exist_ok=True)
@@ -398,7 +400,7 @@ class Manager:
         T.save_json(os.path.join(self.project_dir(s), "meta.json"), {
             "id": s["project_id"], "source": self._page_url(s["login"]), "title": s["title"],
             "thumbnail": "", "uploader": s["login"], "duration": 0, "created": s["created"],
-            "mode": "live", "status": status, "clip_count": s["clip_count"],
+            "mode": "live", "status": status, "stream_title": s.get("stream_title", ""), "clip_count": s["clip_count"],
             "source_slug": self.wl.channels.get(s["login"], {}).get("source_slug", ""), "seconds": 0})
 
     def _service(self, sid, now, paused):
@@ -599,7 +601,7 @@ class Manager:
         titles = [e.get("title", "") for e in T.load_json(os.path.join(self.project_dir(s), "clips.json"), [])]
         return {"context": ctx, "avoid_titles": [t for t in titles if t][-30:]}
 
-    SPAN_PAD = 20.0
+    SPAN_PAD = 90.0  # s of footage kept each side of a live clip (storylines + verdict tail need material)
 
     def _keep_span(self, src, pdir, e, words):
         """Save the clip's source footage (+/- SPAN_PAD s) and its words next to the clip, in the

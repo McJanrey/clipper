@@ -103,6 +103,7 @@ export async function render(page) {
     const policy = h("textarea", { class: "textarea", rows: 3, maxlength: 1000, value: v.policy, placeholder: "Who said yes, the terms, a link to proof" });
     const perm = h("input", { type: "checkbox", checked: !!v.permission });
     const watch = h("input", { type: "checkbox", checked: !!v.watch });
+    const voiceWas = v.voice !== false, voice = h("input", { type: "checkbox", checked: voiceWas });
     const reframeSel = h("select", { class: "select" }, ["auto", "center", "split"].map((r) => h("option", { value: r }, r === "auto" ? "auto (faces, split when the facecam shows)" : r === "split" ? "split (facecam on top)" : "centre crop")));
     reframeSel.value = v.reframe || "auto";
     const notes = h("textarea", { class: "textarea", rows: 3, maxlength: 2000, value: v.notes });
@@ -117,13 +118,15 @@ export async function render(page) {
       f("Steering prompt", prompt),
       h("label", { class: "row", style: { alignItems: "flex-start", gap: "10px" } }, perm, h("span", { class: "muted", style: { fontSize: "13px" } }, "Clipping is allowed. Uploads are not scheduled until this is ticked. This does not block rendering.")),
       h("div", { class: "grid cols-2" }, f("Permission notes", policy, "Who said yes, link to proof"), f("Notes", notes)),
+      h("label", { class: "row", style: { alignItems: "flex-start", gap: "10px" } }, voice, h("span", { class: "muted", style: { fontSize: "13px", minWidth: 0 } }, "Our voice: spoken intro hook and verdict on clips from this source.")),
       f("Layout", reframeSel, "Auto follows the face. Split puts a facecam on top and the gameplay below, when the facecam box is set."),
       err,
       h("div", { class: "foot" }, h("button", { class: "btn", onclick: () => close() }, "Cancel"), h("button", { class: "btn primary", onclick: async (e) => {
         const btn = e.currentTarget; btn.setAttribute("aria-busy", "true");
         const body = { name: name.value, channel_url: channel.value.trim(), links: links.value.split("\n"), credit_template: credit.value, hashtags: tags.value, description_template: desc.value,
           min_s: mn.value, max_s: mx.value, min_score: sc.value, caption_style: cap.value, prompt: prompt.value, policy: policy.value, notes: notes.value, time_spent_min: p ? p.time_spent_min : 0,
-          watch: watch.checked, permission: perm.checked, reframe: reframeSel.value, cam_box: p ? p.cam_box : null };
+          watch: watch.checked, permission: perm.checked, reframe: reframeSel.value, cam_box: p ? p.cam_box : null,
+          voice: voice.checked === voiceWas ? (p ? p.voice ?? null : null) : voice.checked };
         try { await api(p ? `/api/sources/${p.slug}` : "/api/sources", { method: p ? "PUT" : "POST", body }); close(); toast("Source saved"); render(clear(page)); }
         catch (er) { err.textContent = er.message.split(", ").join("\n"); btn.removeAttribute("aria-busy"); }
       } }, "Save source"))), { wide: true, label: "Source profile" });

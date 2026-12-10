@@ -1,5 +1,6 @@
 """Download a video from a URL (YouTube, Twitch VOD, Kick, TikTok, ...) via yt-dlp."""
 import glob
+import json
 import os
 import subprocess
 import sys
@@ -8,6 +9,15 @@ import time
 
 def is_url(s: str) -> bool:
     return s.lower().startswith(("http://", "https://", "www."))
+
+
+def title_of(video_path: str) -> str:
+    """Real title of a downloaded video from yt-dlp's <id>.info.json next to it, '' when unknown."""
+    try:
+        with open(os.path.splitext(video_path)[0] + ".info.json", encoding="utf-8") as f:
+            return " ".join(str(json.load(f).get("title") or "").split())
+    except (OSError, ValueError, AttributeError):
+        return ""
 
 
 def download(url: str, dest_dir: str, section: str | None = None, cookies_browser: str | None = None):
@@ -24,6 +34,7 @@ def download(url: str, dest_dir: str, section: str | None = None, cookies_browse
         "--merge-output-format", "mp4",
         "--restrict-filenames",
         "--no-playlist",
+        "--write-info-json",  # the real video title lives here (see title_of)
         "-o", out_tmpl,
     ]
     if section:

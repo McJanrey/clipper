@@ -10,7 +10,6 @@ import subprocess
 import wave
 
 from . import pick as P
-from .captions import VERDICT_S
 
 LOCAL = os.environ.get("LOCALAPPDATA", "")
 MODELS_DIR = os.path.join(LOCAL, "Clipper", "models")
@@ -24,6 +23,8 @@ INTRO_MAX_WORDS = 12
 INTRO_AT = 0.15          # s after clip start
 MAX_LINE_S = 5.0         # a spoken line longer than this is dropped
 DUCK = 0.25              # source level while we talk
+DUCK_TAIL = 0.12         # source level under the spoken verdict (tail after the clip)
+TAIL_GAP, TAIL_PAD = 0.2, 0.2   # verdict voice starts TAIL_GAP after the clip end; tail = gap + voice + pad (voice + 0.4)
 DUCK_PAD = (0.1, 0.15)   # duck starts a bit before / ends a bit after the line
 
 _py = [False, None]      # [looked, command]
@@ -125,23 +126,25 @@ def plan_texts(intro, verdict, out_dur):
 
 def place(lines, out_dur):
     """lines [{role, text, path, dur}] -> same with start/end on the output timeline. The intro starts at
-    INTRO_AT; the verdict starts with its card (clip_len - VERDICT_S) but never runs past the end. Lines
-    that are too long, do not fit, or (intro) would run into the verdict are dropped."""
+    INTRO_AT inside the clip. The verdict plays AFTER the clip's last word, on an added tail that starts at
+    out_dur (see tail_len). Lines that are too long or (intro) do not fit are dropped."""
     placed = []
     for ln in lines:
         d = float(ln["dur"])
         if not 0 < d <= MAX_LINE_S:
             continue
-        s = INTRO_AT if ln["role"] == "intro" else max(0.0, min(out_dur - VERDICT_S + 0.1, out_dur - d - 0.05))
-        if s + d > out_dur:
+        s = INTRO_AT if ln["role"] == "intro" else out_dur + TAIL_GAP
+        if ln["role"] == "intro" and s + d > out_dur:
             continue
         placed.append({**ln, "start": round(s, 2), "end": round(s + d, 2)})
     placed.sort(key=lambda p: p["start"])
-    for a, b in zip(placed, placed[1:]):
-        if a["end"] > b["start"] - 0.3:
-            placed.remove(a if a["role"] == "intro" else b)
-            break
     return placed
+
+
+def tail_len(placed, out_dur):
+    """Seconds added after the clip for the spoken verdict (0 when there is none)."""
+    ends = [p["end"] for p in placed if p["role"] == "verdict"]
+    return round(max(ends) - out_dur + TAIL_PAD, 2) if ends else 0.0
 
 
 def prepare(clip, verdict, out_dur, tmp, tts=None):
@@ -164,7 +167,9 @@ def intro_card(placed):
 
 
 def duck_windows(placed):
-    return [(max(0.0, p["start"] - DUCK_PAD[0]), p["end"] + DUCK_PAD[1]) for p in placed]
+    """[(from, to, level)]; the verdict (in the tail) ducks the source harder, from the clip end."""
+    return [(p["start"] - TAIL_GAP, p["end"] + TAIL_PAD, DUCK_TAIL) if p["role"] == "verdict"
+            else (max(0.0, p["start"] - DUCK_PAD[0]), p["end"] + DUCK_PAD[1], DUCK) for p in placed]
 
 
 def mix_chain(placed, first_idx, speech):
@@ -177,9 +182,9 @@ def mix_chain(placed, first_idx, speech):
         labels.append(f"[vl{i}]")
     ins = list(labels)
     if speech:
-        duck = ",".join(f"volume={DUCK}:enable='between(t,{a:.2f},{b:.2f})'" for a, b in duck_windows(placed))
+        duck = ",".join(f"volume={v}:enable='between(t,{a:.2f},{b:.2f})'" for a, b, v in duck_windows(placed))
         st.append(f"{speech}{duck}[vd]")
         ins.insert(0, "[vd]")
-    st.append(f"{''.join(ins)}amix=inputs={len(ins)}:normalize=0:duration={'first' if speech else 'longest'},"
+    st.append(f"{''.join(ins)}amix=inputs={len(ins)}:normalize=0:duration=longest,"
               "alimiter=limit=0.95[vm]")
     return st, "[vm]"

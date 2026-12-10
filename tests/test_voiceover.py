@@ -7,6 +7,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from clipper import captions as CAP  # noqa: E402
 from clipper import overlays as OV  # noqa: E402
+from clipper import render as R  # noqa: E402
+from unittest import mock  # noqa: E402
 from clipper import voiceover as VO  # noqa: E402
 
 
@@ -46,25 +48,18 @@ class Timing(unittest.TestCase):
     def line(self, role, dur):
         return {"role": role, "text": role, "path": f"{role}.wav", "dur": dur}
 
-    def test_intro_at_start_verdict_lines_up_with_card(self):
+    def test_intro_at_start_verdict_after_clip_end(self):
         out = VO.place([self.line("intro", 2.5), self.line("verdict", 2.0)], 30.0)
         a, b = out
         self.assertEqual((a["start"], a["end"]), (VO.INTRO_AT, VO.INTRO_AT + 2.5))
-        self.assertAlmostEqual(b["start"], 30.0 - CAP.VERDICT_S + 0.1, places=2)  # card starts at 27.0
-        self.assertLessEqual(b["end"], 30.0)
+        self.assertAlmostEqual(b["start"], 30.2, places=2)  # after the last word, on the tail
+        self.assertAlmostEqual(VO.tail_len(out, 30.0), 2.4, places=2)  # voice + 0.4 s
+        self.assertEqual(VO.tail_len(out[:1], 30.0), 0.0)
 
-    def test_long_verdict_starts_earlier_but_ends_before_the_end(self):
-        b = VO.place([self.line("verdict", 3.8)], 30.0)[0]
-        self.assertLessEqual(b["end"], 30.0)
-        self.assertAlmostEqual(b["end"], 29.95, places=2)
-
-    def test_collision_drops_intro_and_too_long_lines(self):
-        out = VO.place([self.line("intro", 4.5), self.line("verdict", 3.0)], 9.0)  # intro ends 4.65, verdict 6.1
-        self.assertEqual([p["role"] for p in out], ["intro", "verdict"])
-        out = VO.place([self.line("intro", 4.9), self.line("verdict", 3.0)], 8.0)  # intro ends 5.05, verdict 5.1
-        self.assertEqual([p["role"] for p in out], ["verdict"])
-        self.assertEqual(VO.place([self.line("intro", 9.0)], 30.0), [])
+    def test_too_long_or_empty_lines_dropped(self):
+        self.assertEqual(VO.place([self.line("intro", 9.0), self.line("verdict", 6.0)], 30.0), [])
         self.assertEqual(VO.place([self.line("intro", 0.0)], 30.0), [])
+        self.assertEqual(VO.place([self.line("intro", 4.9)], 4.0), [])  # intro must fit in the clip
 
     def test_plan_texts_respects_card_rules(self):
         v = {"verdict": "Chat never stood a chance", "question": "Who's right?"}
@@ -105,9 +100,9 @@ class Filter(unittest.TestCase):
         g = ";".join(st)
         self.assertEqual(label, "[vm]")
         self.assertIn("[3:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay=150|150[vl0]", g)
-        self.assertIn("[4:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay=27100|27100[vl1]", g)
-        self.assertIn("[cao]volume=0.25:enable='between(t,0.05,2.30)',volume=0.25:enable='between(t,27.00,29.25)'[vd]", g)
-        self.assertIn("[vd][vl0][vl1]amix=inputs=3:normalize=0:duration=first,alimiter=limit=0.95[vm]", g)
+        self.assertIn("[4:a]aformat=sample_rates=48000:channel_layouts=stereo,adelay=30200|30200[vl1]", g)
+        self.assertIn("[cao]volume=0.25:enable='between(t,0.05,2.30)',volume=0.12:enable='between(t,30.00,32.40)'[vd]", g)
+        self.assertIn("[vd][vl0][vl1]amix=inputs=3:normalize=0:duration=longest,alimiter=limit=0.95[vm]", g)
 
     def test_no_source_audio_mixes_voice_only(self):
         st, label = VO.mix_chain(self.placed()[:1], 1, None)
@@ -173,6 +168,35 @@ class EnrichVoice(unittest.TestCase):
         finally:
             VO.intro_line = real
         self.assertEqual(clip["voice_intro"], "Here it comes now")
+
+
+class TailRender(unittest.TestCase):
+    def run_render(self, src_len):
+        cmds = []
+
+        def run(cmd, **kw):
+            cmds.append(cmd)
+            return mock.Mock(returncode=0, stderr="")
+
+        def prep(clip, verdict, out_dur, tmp, tts=None):
+            return VO.place([{"role": "verdict", "text": "v", "path": "v.wav", "dur": 2.0}], out_dur)
+        clip = {"start": 10.0, "end": 30.0, "title": "t", "show_voice": True, "verdict": {"verdict": "Fair", "question": "q?"}}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(R, "probe", return_value=(1920, 1080, True)), \
+                mock.patch.object(R.subprocess, "run", run), mock.patch.object(R.VO, "available", lambda: True), \
+                mock.patch.object(R.VO, "prepare", prep), mock.patch.object(R, "source_len", lambda v: src_len):
+            res = R.render_all("v.mp4", [], clip, d, 1, reframe="center")
+        return res, cmds[0]
+
+    def test_footage_tail_plays_source_no_freeze(self):
+        res, cmd = self.run_render(35.0)  # 5 s of source past the clip end, tail is 2.4 s
+        self.assertAlmostEqual(res["duration"], 22.4, places=2)
+        self.assertEqual(cmd[cmd.index("-t") + 1], "22.400")  # input read through the tail
+        self.assertNotIn("tpad", " ".join(cmd))
+
+    def test_no_footage_freezes_last_frame(self):
+        res, cmd = self.run_render(30.0)
+        self.assertAlmostEqual(res["duration"], 22.4, places=2)
+        self.assertIn("tpad=stop_mode=clone:stop_duration=2.400", " ".join(cmd))
 
 
 if __name__ == "__main__":

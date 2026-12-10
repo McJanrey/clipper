@@ -63,6 +63,7 @@ export async function render(page) {
       const put = (b) => api(`/api/live/channels/${encodeURIComponent(c.login)}`, { method: "PUT", body: b });
       const notes = h("input", { class: "input sm", maxlength: 1000, placeholder: "Permission notes: who said yes, link", value: c.notes || "", "aria-label": `Permission notes for ${c.login}`, onchange: async (e) => { try { await put({ notes: e.target.value }); toast("Notes saved"); } catch (er) { toast(er.message, "error"); } } });
       const perm = h("input", { type: "checkbox", checked: !!c.permission, onchange: async (e) => { try { await put({ permission: e.target.checked }); toast("Saved"); } catch (er) { toast(er.message, "error"); e.target.checked = !e.target.checked; } } });
+      const voice = h("input", { type: "checkbox", checked: c.voice !== false, onchange: async (e) => { try { await put({ voice: e.target.checked }); toast("Saved"); } catch (er) { toast(er.message, "error"); e.target.checked = !e.target.checked; } } });
       chans.append(h("article", { class: "card ch" },
         h("div", { class: "row between" }, h("h3", null, h("i", { class: `status-dot ${rec ? "neg" : c.live ? "run" : ""}` }), yt ? c.url.replace(/^https:\/\/www\.youtube\.com\//, "") : c.login),
           h("span", { class: "row", style: { gap: "6px" } }, h("span", { class: "chip" }, yt ? "YouTube" : "Twitch"), h("span", { class: `chip ${rec ? "neg" : ""}` }, state))),
@@ -75,6 +76,7 @@ export async function render(page) {
           s.chunks.length ? h("div", { class: "stack", style: { gap: "4px" } }, s.chunks.map((k) => h("div", { class: "row between mono", style: { fontSize: "12px", color: "var(--t2)" } }, h("span", null, k.name), h("span", null, `${k.status}${qpos[`${k.name}|${s.id}`] ? `, queue ${qpos[`${k.name}|${s.id}`]}` : ""}`)))) : h("p", { class: "hint" }, "No chunks yet")) : null,
         c.poll_error ? h("p", { class: "hint", style: { color: "#ff8a8e" } }, `Status check failed: ${c.poll_error}`) : null,
         h("label", { class: "row", style: { alignItems: "flex-start", gap: "10px" } }, perm, h("span", { class: "muted", style: { fontSize: "13px" } }, "Clipping is allowed. Clipping a stream without permission can lead to copyright strikes. This does not block recording.")),
+        h("label", { class: "row", style: { alignItems: "flex-start", gap: "10px" } }, voice, h("span", { class: "muted", style: { fontSize: "13px", minWidth: 0 } }, "Our voice: spoken intro hook and verdict on this channel's clips.")),
         notes,
         h("div", { class: "row wrap" },
           h("button", { class: "btn sm", onclick: async () => { try { await put({ enabled: !c.enabled }); load(); } catch (e) { toast(e.message, "error"); } } }, c.enabled ? "Disable" : "Enable"),

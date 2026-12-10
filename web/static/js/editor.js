@@ -16,6 +16,7 @@ export async function render(page, pid, fname) {
   try { tr = await api(`/api/clip/${P}/transcript?clip=${encodeURIComponent(fname)}`); } catch { tr = null; }
 
   const spec = entry.spec || {};
+  const voiceOk = !options || options.voice_available !== false;
   const cleanups = [];
   const dur = (tr && tr.duration) || 0;
   let srcOk = false, lp = null;
@@ -309,7 +310,8 @@ export async function render(page, pid, fname) {
       sect("Our commentary", "Our own take on top of the clip, so the Short is more than a re-cut.",
         switchEl("Money pop-ups (amounts said in the clip)", cur.showStats, (v) => { cur.showStats = v; dirty(); }).el,
         switchEl("Verdict card at the end", cur.showVerdict, (v) => { cur.showVerdict = v; dirty(); }).el,
-        switchEl("Our voice (spoken intro and verdict)", cur.showVoice, (v) => { cur.showVoice = v; dirty(); }).el,
+        voiceOk ? switchEl("Our voice (spoken intro and verdict)", cur.showVoice, (v) => { cur.showVoice = v; dirty(); }).el
+          : h("div", { class: "stack", style: { gap: "2px", minWidth: 0 } }, h("label", { class: "switch", style: { opacity: ".5" } }, h("input", { type: "checkbox", disabled: true }), h("i"), h("span", null, "Our voice (spoken intro and verdict)")), h("span", { class: "hint", style: { overflowWrap: "anywhere" } }, "Voice needs Kokoro (Python 3.14)")),
         h("div", { class: "row between wrap" }, h("span", { class: "muted" }, "Story: 3 moments from this episode, joined with narrator captions"), storyBtn)),
       sect("Versions", "Rendering never overwrites a clip. Each render adds a version.", verBox)),
     h("div", { class: "ed-bar row between wrap" }, status, renderBtn));
