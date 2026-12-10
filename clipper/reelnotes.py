@@ -114,14 +114,25 @@ def _first(g, key):
     return next((n[key] for n in g if n.get(key)), "")
 
 
+def _cap(text, n):
+    w = (text or "").split()
+    return " ".join(w[:n]).rstrip(" .,;:-") if len(w) > n else " ".join(w).rstrip(" .")
+
+
+def _words(text):
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2}
+
+
 def export_line(g):
     tool = _first(g, "tool")
     who = tool or _first(g, "uploader") or "unknown"
-    line = f"- {who}: {_first(g, 'what') or '(no description)'}"
+    what, claim = _first(g, "what"), _first(g, "claim")
+    cw = _words(claim)
+    if cw and len(cw & _words(what)) / len(cw) >= 0.6:
+        claim = ""  # the claim only repeats the description
+    line = f"- {who}: {_cap('; '.join(x.rstrip('. ') for x in (what, claim) if x), 18) or '(no description)'}"
     if _first(g, "how"):
-        line += f" | how: {_first(g, 'how')}"
-    if _first(g, "claim"):
-        line += f" | claim: {_first(g, 'claim')}"
+        line += f" | how: {_cap(_first(g, 'how'), 12)}"
     if all(n.get("teaser") for n in g):
         line += " [teaser]"
     more = f", +{len(g) - 1} more" if len(g) > 1 else ""
@@ -276,6 +287,7 @@ class Deps:
         self.transcribe = make_transcriber(gpu_lock)
         self.digest = make_digester()
         self.pause = lambda: time.sleep(random.uniform(4, 9))  # polite gap between links
+        self.ready = lambda: None  # the server swaps in a gate that waits while Ollama is down
 
 
 # ---------- worker ----------
@@ -323,6 +335,7 @@ class Worker:
             note = self.store.next_queued()
             if not note:
                 break
+            getattr(self.d, "ready", lambda: None)()  # blocks while the LLM is down; the note stays queued
             self.current = note["url"]
             try:
                 process(self.store, note, self.d)

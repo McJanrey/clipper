@@ -320,6 +320,19 @@ def _subs_gained(ids):
     return out
 
 
+def _retention(ids):
+    """{video id: average % of the Short watched}; same Analytics call pattern as _subs_gained."""
+    out = {}
+    for i in range(0, len(ids), 200):
+        j = _get(ANALYTICS, {"ids": "channel==MINE", "metrics": "averageViewPercentage", "dimensions": "video",
+                             "filters": "video==" + ",".join(ids[i:i + 200]), "sort": "-averageViewPercentage",
+                             "maxResults": 200, "startDate": "2005-01-01", "endDate": date.today().isoformat()},
+                   "YouTube Analytics API")
+        for vid, pct in j.get("rows") or []:
+            out[vid] = round(float(pct), 1)
+    return out
+
+
 # ---------- sync ----------
 def sync(tracker_dir, clips):
     """clips: [{clip_file, title, source}]. Updates tracker.csv rows; returns a result dict."""

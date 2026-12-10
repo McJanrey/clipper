@@ -48,6 +48,9 @@ from clipper import autopost as AP
 from clipper import overlays as OV
 from clipper import voiceover as VO
 from clipper import retention as RET
+from clipper import pick as PK
+from clipper import health as HEALTH
+from clipper import report as REPORT
 from clipper.pick import has_profanity, is_ad_read
 from clipper.captions import TEMPLATE_NAMES, CAPTION_PRESETS
 
@@ -67,6 +70,10 @@ BATCHES: dict[str, dict] = {}
 # one clip job at a time — a single GPU can't run two whisper passes without
 # thrashing VRAM (that stacking is what stalled earlier runs).
 RUN_LOCK = threading.Lock()
+# Set while the LLM is unusable (Ollama down / model missing). Batch jobs, live chunks and the reel worker
+# wait in _llm_gate with their item still queued; the UI shows a red banner. Rechecked every BLOCK_RETRY_S.
+BLOCK = {"reason": "", "since": 0.0}
+BLOCK_RETRY_S = 60
 
 
 class ClipReq(BaseModel):
@@ -262,6 +269,20 @@ def _update_stage(line: str, job: dict):
         job["events"].append({"stage": st, "pct": pct, "eta": eta, "status": "running"})
 
 
+def _llm_gate(job=None):
+    """Return once Ollama and the needed models are ready. While not, publish BLOCK and wait (item stays queued)."""
+    while True:
+        why = PK.llm_problem()
+        if not why:
+            BLOCK.update(reason="", since=0.0)
+            return
+        if BLOCK["reason"] != why:
+            BLOCK.update(reason=why, since=time.time())
+        if job is not None:
+            job["stage"] = f"Paused: {why}"
+        time.sleep(BLOCK_RETRY_S)
+
+
 def _run_job(job_id: str, req: ClipReq, mirror: bool = True):
     job = JOBS[job_id]
     outdir = JOBS_DIR / job_id
@@ -278,6 +299,7 @@ def _run_job(job_id: str, req: ClipReq, mirror: bool = True):
         req.context = build_context(creator=up, title=req.vid_title or "", title_label="Video title")
     _write_meta(job_id, req, "running")
 
+    _llm_gate(job)
     if RUN_LOCK.locked():
         job["stage"] = "Waiting for the current job to finish…"
         job["events"].append({"stage": job["stage"], "pct": 1, "eta": 0, "status": "running"})
@@ -1359,7 +1381,16 @@ def _watch_kick(slug: str, was_on: bool, prof: dict):
         threading.Thread(target=_watch_check, args=(slug,), daemon=True).start()
 
 
+TIMERS: dict[str, dict] = {}  # name -> {every, last}; each timer loop stamps `last`, the Health page reads it
+
+
+def _beat(name: str, every: int, thread: str):
+    TIMERS[name] = {"every": every, "last": time.time(), "thread": thread}
+
+
 def _watch_timer():
+    _beat("YouTube upload watcher", WATCH_EVERY, "ytwatch")
+
     def loop():
         time.sleep(180)
         while True:
@@ -1369,6 +1400,7 @@ def _watch_timer():
                         _watch_check(p["slug"])
                     except Exception:  # noqa: BLE001
                         pass
+            _beat("YouTube upload watcher", WATCH_EVERY, "ytwatch")
             time.sleep(WATCH_EVERY)
     threading.Thread(target=loop, daemon=True, name="ytwatch").start()
 
@@ -1507,7 +1539,9 @@ def reels():
         from clipper import reelnotes as RN
         store = RN.Store(SETTINGS_DIR / "reels")
         store.requeue_stale()  # a restart mid-link leaves it "working"
-        REELS = (RN.Worker(store, RN.Deps(RUN_LOCK)), store)
+        deps = RN.Deps(RUN_LOCK)
+        deps.ready = _llm_gate
+        REELS = (RN.Worker(store, deps), store)
     return REELS
 
 
@@ -1866,12 +1900,16 @@ def _autopost_learn():
 
 
 def _autopost_timer(interval_s=3600):
+    _beat("Auto-post timer", interval_s, "autopost")
+
     def loop():
         time.sleep(120)  # let the app settle first
         while True:
             _autopost_learn()
             _autopost_run()
             _retention_run()
+            _report_write()
+            _beat("Auto-post timer", interval_s, "autopost")
             time.sleep(interval_s)
     threading.Thread(target=loop, daemon=True, name="autopost").start()
 
@@ -1941,6 +1979,83 @@ def youtube_schedule(body: dict):
 def youtube_schedule_job(job: str):
     j = YT_JOBS.get(job)
     return {k: v for k, v in j.items() if k != "clip_file"} if j else _err("job not found", 404)
+
+
+# ---------------- health + daily report ----------------
+_CACHE: dict[str, list] = {}  # key -> [expires_at, value]
+
+
+def _cached(key: str, ttl: float, fn):
+    hit = _CACHE.get(key)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    val = fn()
+    _CACHE[key] = [time.time() + ttl, val]
+    return val
+
+
+@app.get("/api/blocked")
+def blocked():
+    return dict(BLOCK)
+
+
+def _health_checks():
+    now, alive = time.time(), {t.name for t in threading.enumerate() if t.is_alive()}
+    timers = {n: {"alive": t["thread"] in alive, "last": t["last"], "every": t["every"]} for n, t in TIMERS.items()}
+    if LIVE is not None:
+        timers["Live watcher"] = {"alive": any(t.is_alive() for t in LIVE.threads), "last": now, "every": 60}
+    failed = sum(1 for p in PRJ.list_projects(str(JOBS_DIR)) if p.get("status") == "failed" and p.get("created", 0) >= now - 86400)
+    return HEALTH.run(clips_dir=str(JOBS_DIR), youtube=YTS.status(), voice_ok=VO.available(), timers=timers,
+                      failed_24h=failed, now=now)
+
+
+@app.get("/api/health")
+def health():
+    return {"checks": _cached("health", 10, _health_checks), "blocked": dict(BLOCK)}
+
+
+def _yt_week():
+    """(shorts, retention, error) for the channel; one Data API sweep + one Analytics call, cached 1 h."""
+    if not YTS.status().get("connected"):
+        return [], {}, "YouTube is not connected"
+    try:
+        shorts = YTS._fetch_shorts(YTS._channel()["uploads"])
+    except (YTS.YTError, httpx.HTTPError) as e:
+        return [], {}, str(e)
+    ret, err = {}, ""
+    try:
+        cut = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 7 * 86400))
+        ids = [s["id"] for s in shorts if s.get("at", "") >= cut]
+        ret = YTS._retention(ids) if ids else {}
+    except (YTS.YTError, httpx.HTTPError) as e:
+        err = f"retention unavailable: {e}"
+    return shorts, ret, err
+
+
+def _daily_report():
+    from datetime import datetime, timezone
+    shorts, ret, err = _cached("yt_week", 3600, _yt_week)
+    return REPORT.build(datetime.now(timezone.utc), YTS.load_schedule(str(SOURCES_DIR)), shorts, ret,
+                        AP.load(str(SOURCES_DIR)).get("weights"), PRJ.list_projects(str(JOBS_DIR)), err)
+
+
+@app.get("/api/report/daily")
+def report_daily():
+    r = _daily_report()
+    return {**r, "markdown": REPORT.to_markdown(r)}
+
+
+def _report_write():
+    """After 23:00 local, once a day: clips/reports/YYYY-MM-DD.md. Never raises (it rides the hourly timer)."""
+    try:
+        now = time.localtime()
+        out = JOBS_DIR.parent / "reports" / f"{time.strftime('%Y-%m-%d', now)}.md"
+        if now.tm_hour < 23 or out.exists():
+            return
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(REPORT.to_markdown(_daily_report()), encoding="utf-8")
+    except Exception as e:  # noqa: BLE001
+        print(f"[report] failed: {e}", flush=True)
 
 
 @app.middleware("http")

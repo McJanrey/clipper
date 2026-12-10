@@ -53,6 +53,11 @@ img, video { display: block; max-width: 100%; }
 .update-link { color: var(--accent); cursor: pointer; background: none; border: 0; padding: 0; text-align: left; }
 .stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; min-height: 44px; padding: 8px 32px; border-bottom: 1px solid var(--line); background: var(--bg); flex: none; }
+.blocked { flex: 1 1 100%; order: -1; background: var(--neg); color: #fff; border-radius: 6px; padding: 8px 12px; font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+.blocked a { text-decoration: underline; }
+.health-row { display: flex; gap: 12px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.health-row:last-child { border-bottom: 0; } .health-row .status-dot { margin-top: 6px; }
+.report { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/18px var(--mono); color: var(--t2); max-height: 480px; overflow: auto; }
 .crumb { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--t3); min-width: 0; }
 .crumb b { color: var(--t1); font-weight: 500; }
 .crumb a:hover { color: var(--t1); }

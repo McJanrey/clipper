@@ -80,9 +80,30 @@ class Export(unittest.TestCase):
         text, groups = RN.export_text(rows)
         lines = text.splitlines()
         self.assertEqual(lines[0], "Reel notes: 2 notes from 3 reels (1 skipped as noise)")
-        self.assertEqual(lines[1], "- Foo: does x | how: npm i foo | claim: fast [teaser] (https://a/1, +1 more)")
-        self.assertEqual(lines[2], "- amy: trick | claim: do y (https://a/4)")
+        self.assertEqual(lines[1], "- Foo: does x; fast | how: npm i foo [teaser] (https://a/1, +1 more)")
+        self.assertEqual(lines[2], "- amy: trick; do y (https://a/4)")
         self.assertEqual(len(groups), 2)
+
+    def test_line_is_short(self):
+        long_what = " ".join(f"w{i}" for i in range(40))
+        g = [done("https://a/1", tool="Foo", what=long_what, how=" ".join(f"h{i}" for i in range(30)), claim="x y")]
+        line = RN.export_line(g)
+        what_part, how_part = line.split(" | how: ")
+        self.assertEqual(len(what_part.split(": ", 1)[1].split()), 18)
+        self.assertEqual(len(how_part.split(" (")[0].split()), 12)
+        # a claim that repeats the description is dropped; the uploader is not shown when a tool is known
+        g = [done("https://a/2", tool="Foo", what="Turns notes into slides fast", claim="turns notes into slides", uploader="bob")]
+        self.assertEqual(RN.export_line(g), "- Foo: Turns notes into slides fast (https://a/2)")
+
+    def test_ready_gate_runs_before_each_note(self):
+        with tempfile.TemporaryDirectory() as d:
+            s = RN.Store(d)
+            s.add(["https://youtu.be/a", "https://youtu.be/b"])
+            deps = FakeDeps()
+            gate = []
+            deps.ready = lambda: gate.append(len(s.load()) and [r["status"] for r in s.load()].count("queued"))
+            RN.Worker(s, deps).run_pending()
+            self.assertEqual(gate, [2, 1])  # notes still queued while the gate waits
 
     def test_only_new_marks_exported(self):
         with tempfile.TemporaryDirectory() as d:

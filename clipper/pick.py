@@ -48,6 +48,37 @@ def ensure_ollama(timeout: int = 25) -> bool:
         time.sleep(1)
     return False
 
+
+def ollama_models(timeout: float = 3):
+    """Installed model names, or None when the Ollama server is unreachable."""
+    try:
+        with urllib.request.urlopen(OLLAMA_BASE + "/api/tags", timeout=timeout) as r:
+            return {m.get("name") for m in json.loads(r.read()).get("models", [])}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def has_model(names, model):
+    return model in names or (":" not in model and f"{model}:latest" in names)
+
+
+def required_models():
+    """Models a clip run needs: the moment picker (default) and the title writer."""
+    return tuple(dict.fromkeys((os.environ.get("CLIPPER_LLM_MODEL", "llama3.1:8b"), TITLE_MODEL)))
+
+
+def llm_problem(start: bool = True) -> str:
+    """Plain-words reason a run cannot use the LLM right now, or "" when it can."""
+    names = ollama_models()
+    if names is None and start and ensure_ollama():
+        names = ollama_models()
+    if names is None:
+        return "Ollama is not running"
+    for m in required_models():
+        if not has_model(names, m):
+            return f"Model {m} is missing: run ollama pull {m}"
+    return ""
+
 # MJ 2026-11-30: a title is the hook that sells the clip to someone who never saw the video.
 # "Crazy on the Bus" / "You Suck" say nothing. Style matched to Caleb Hammer's own TikToks (MJ sent 3).
 HOOK_RULE = (" TITLE = the hook that makes a stranger stop scrolling. Say what the clip is ABOUT in"

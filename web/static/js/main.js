@@ -5,7 +5,7 @@ const NAV = [
   "Create", ["home", "Home", "home", "#/"],
   "Library", ["projects", "Projects", "folder", "#/projects"], ["sources", "Sources", "tv", "#/sources"], ["reels", "Reels", "link", "#/reels"],
   "Live", ["live", "Live", "radio", "#/live"],
-  "More", ["settings", "Settings", "settings", "#/settings"],
+  "More", ["settings", "Settings", "settings", "#/settings"], ["health", "Health", "zap", "#/health"],
 ];
 const ROUTES = [
   [/^#?\/?$/, "home", () => import("./home.js")],
@@ -16,6 +16,7 @@ const ROUTES = [
   [/^#\/reels$/, "reels", () => import("./reels.js")],
   [/^#\/live$/, "live", () => import("./live.js")],
   [/^#\/settings$/, "settings", () => import("./settings.js")],
+  [/^#\/health$/, "health", () => import("./health.js")],
 ];
 
 const nav = $("#nav"), main = $("#main");
@@ -81,5 +82,16 @@ async function pollLive() {
   } catch { /* the live view reports its own errors */ }
 }
 pollLive(); setInterval(pollLive, 30000);
+
+// red banner while processing is paused (Ollama down / model missing); the server retries every 60 s
+const banner = $("#blocked");
+async function pollBlocked() {
+  try {
+    const b = await api("/api/blocked");
+    banner.classList.toggle("hidden", !b.reason);
+    if (b.reason) clear(banner).append(h("b", null, b.reason + ". "), "Processing is paused and will resume on its own. ", h("a", { href: "#/health" }, "Open Health"));
+  } catch { /* server unreachable: the pages say so */ }
+}
+pollBlocked(); setInterval(pollBlocked, 15000);
 
 route();
