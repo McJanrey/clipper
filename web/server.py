@@ -172,6 +172,8 @@ def _decorate(c: dict) -> dict:
     """Add poster URLs (derived, not stored). One poster per output file."""
     c["poster"] = os.path.splitext(c["file"])[0] + ".jpg"
     c["posters"] = {a: os.path.splitext(f)[0] + ".jpg" for a, f in (c.get("files") or {}).items()}
+    if c.get("yt_title"):
+        c["yt_title"] = SRC.upload_title(c)  # always the burned title
     return c
 
 
@@ -622,7 +624,7 @@ def _render_version(outdir, job_id, meta, source, words, clip, opts, caption_sty
                     cuts=(), parent=None, version=1, shift=0.0, edits=()):
     """Render `clip` as a NEW clip entry (originals are never overwritten). `shift` = where `source`
     starts in the clip's time base (live span files); the saved entry keeps the original times."""
-    from clipper.render import render_all
+    from clipper.render import render_all, apply_extras
     orig, saved_edits = clip, list(edits)
     if shift:
         sh = lambda a, b: (a - shift, b - shift)  # noqa: E731
@@ -651,6 +653,7 @@ def _render_version(outdir, job_id, meta, source, words, clip, opts, caption_sty
     entry = {**orig, "file": res["file"], "files": res["files"], "srt": res["srt"], "base": res["base"],
              "duration": round(res["duration"], 2), "reframe_used": res["reframe_used"],
              "caption_style": caption_style, "version": version, "edits": saved_edits}
+    apply_extras(entry, {**res, "start": res["start"] + shift})  # weak-opening flag / burned subs / chat box
     if parent:
         entry["parent"] = parent
     return _finish_version(outdir, job_id, meta, clips, entry)
@@ -825,7 +828,7 @@ def clip_edit(job_id: str, fname: str, req: ClipEditReq):
         title_on, title = bool(spec.get("show_title", True)), entry.get("title", "")
     clip = {k: v for k, v in entry.items()
             if k in ("score", "hook", "flow", "value", "trend", "score_reason", "scores_estimated", "source",
-                     "span", "session", "chunk", "storyline", "storyline_of")}
+                     "span", "session", "chunk", "storyline", "storyline_of", "weak_open")}
     clip.update({"start": start, "end": end, "title": title or entry.get("title", "clip"),
                  "reason": "edited from " + entry["file"]})
     same_range = abs(start - float(spec.get("start", start))) < 0.05 and abs(end - float(spec.get("end", end))) < 0.05
@@ -916,6 +919,60 @@ def build_storyline(job_id: str, fname: str):
 @app.post("/api/clips/{job_id}/{fname}/storyline")
 def clip_storyline(job_id: str, fname: str):
     return build_storyline(job_id, fname)
+
+
+class FindReq(BaseModel):
+    query: str
+
+
+def _run_find(pid: str, query: str, outdir, words, dur, source, meta, find=None):
+    """Background job: ask the LLM for moments matching `query`, render each as a new clip. Progress rides
+    the project's job record, so the project page's normal progress card shows it."""
+    job = JOBS[pid]
+
+    def ev(stage, pct, status="running"):
+        job.update(stage=stage, pct=pct, status=status)
+        job["events"].append({"stage": stage, "pct": pct, "eta": 0, "status": status})
+    status = "done"
+    try:
+        ev("Searching the transcript", 5)
+        found = (find or PK.find_moments)(words, dur, query, os.environ.get("CLIPPER_LLM_MODEL", "llama3.1:8b"),
+                                          progress=lambda d, t: ev(f"Searching the transcript ({d}/{t})", 5 + int(40 * d / t)))
+        prof = SRC.get_profile(SOURCES_DIR, meta.get("source_slug", ""))
+        dflt = BRAND.load(str(SETTINGS_DIR))["defaults"]
+        done = 0
+        for i, m in enumerate(found):
+            ev(f"Rendering clip {i + 1} of {len(found)}", 45 + int(50 * i / len(found)))
+            clip = {**m, "reason": m["reason"] or query[:200], "source": "search",
+                    **SCORING.flat_scores(70, "found by your search")}
+            if prof:
+                SRC.cap_clips([clip], prof["max_s"])
+            opts = _clean_opts(None, None, None, None, None, None, None, dflt, dur=clip["end"] - clip["start"])
+            out = _render_version(outdir, pid, meta, source, words, clip, opts, dflt.get("caption_style", "karaoke"),
+                                  True, True)
+            done += isinstance(out, dict)
+        ev(f"Found {done} moment{'s' if done != 1 else ''}" if found else "No moments matched", 100, "done")
+    except Exception as e:  # noqa: BLE001
+        print(f"[find] failed: {e}", flush=True)
+        ev(f"Search failed: {e}"[:160], 100, "failed")
+
+
+@app.post("/api/projects/{pid}/find")
+def project_find(pid: str, req: FindReq):
+    """"Find every moment where ...": LLM search of the saved transcript, matches render as new clips."""
+    query = " ".join(req.query.split())[:300]
+    if len(query) < 3:
+        return JSONResponse({"error": "describe the moments you want"}, status_code=400)
+    outdir, words, dur, source, meta, err = _job_context(pid)
+    if err:
+        return err
+    if (JOBS.get(pid) or {}).get("status") == "running":
+        return JSONResponse({"error": "this project is busy, wait for it to finish"}, status_code=409)
+    dur = dur or (words[-1]["end"] if words else 0)
+    JOBS[pid] = {"status": "running", "stage": "Queued", "pct": 0, "eta": 0, "events": [],
+                 "clips": PRJ.load_clips(str(outdir)), "t0": time.time()}
+    threading.Thread(target=_run_find, args=(pid, query, outdir, words, dur, source, meta), daemon=True).start()
+    return {"id": pid}
 
 
 def live_storylines(project_id: str, n: int | None = None, build=None):
@@ -1662,7 +1719,7 @@ def _all_clips():
             continue
         slug = PRJ.summary(str(JOBS_DIR), pid) or {}
         for c in PRJ.load_clips(str(meta.parent)):
-            t = c.get("yt_title") or c.get("title")
+            t = SRC.upload_title(c)
             if c.get("file") and t:
                 out.append({"clip_file": f"{pid}/{c['file']}", "title": t, "source": slug.get("source_slug", "")})
     return out
@@ -1806,7 +1863,7 @@ def _autopost_candidates():
     for pdir, m in newest.values():
         pid = pdir.name
         for c in PRJ.load_clips(str(pdir)):
-            t = (c.get("yt_title") or c.get("title") or "").strip()
+            t = SRC.upload_title(c).strip()
             if not (c.get("file") and t and not has_profanity(t) and (pdir / c["file"]).is_file()):
                 continue
             try:
@@ -2040,7 +2097,7 @@ def youtube_schedule(body: dict):
     clip_file = f"{pid}/{entry['file']}"
     if any(j["clip_file"] == clip_file and j["status"] == "running" for j in YT_JOBS.values()):
         return _err("This clip is already uploading.", 409)
-    title = str(body.get("title") or entry.get("title") or "")
+    title = str(body.get("title") or SRC.upload_title(entry))
     jid = uuid.uuid4().hex[:8]
     YT_JOBS[jid] = {"status": "running", "pct": 0, "clip_file": clip_file}
     source = (PRJ.summary(str(JOBS_DIR), pid) or {}).get("source_slug", "")

@@ -290,6 +290,12 @@ def shorts_title(title):
     return cut.rstrip()
 
 
+def upload_title(c):
+    """The YouTube title of a clip entry. One source of truth: the burned-in hook title (`title`),
+    so a stored yt_title that fell behind a title edit can never be uploaded."""
+    return shorts_title(c["title"]) if (c.get("title") or "").strip() else (c.get("yt_title") or "")
+
+
 def shorts_description(profile, title, source_url):
     credit = render_template(profile.get("credit_template") or DEFAULT_CREDIT,
                              {"name": profile.get("name", ""), "link": source_url,

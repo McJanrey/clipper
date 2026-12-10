@@ -11,6 +11,7 @@ import tempfile
 
 from . import cuts as C
 from . import edits as E
+from . import frames as F
 from . import layout as L
 from . import sfx as SFX
 from . import voiceover as VO
@@ -50,8 +51,9 @@ def file_name(base, aspect, primary):
     return f"{base}.mp4" if aspect == primary else f"{base}_{L.ASPECT_TAG[aspect]}.mp4"
 
 
-def video_chain(aspect, sw, sh, reframe, path_keys, cam, game, crop_path=None, comp=None):
-    """Filter statements ending in label [v0] for one aspect. Pure string building."""
+def video_chain(aspect, sw, sh, reframe, path_keys, cam, game, crop_path=None, comp=None, region=None):
+    """Filter statements ending in label [v0] for one aspect. Pure string building.
+    `region` (x0, x1) source px keeps the crop off a chat strip."""
     ow, oh = L.ASPECTS[aspect]
     if reframe == "split" and cam and aspect != "16:9":
         top_h, bot_h = L.split_heights(oh, 0.4)
@@ -74,6 +76,8 @@ def video_chain(aspect, sw, sh, reframe, path_keys, cam, game, crop_path=None, c
         cw, ch, cy = comp["cw"], comp["ch"], comp["y"]
     if path_keys and cw < sw and reframe in ("auto", "split"):
         x = f"'{L.lerp_expr(path_keys)}'"
+    elif region:
+        x = str(max(0, min(sw - cw, region[0] + max(0, region[1] - region[0] - cw) // 2)))
     else:
         x = str((sw - cw) // 2)
     y = str((sh - ch) // 2 if cy is None else cy)
@@ -127,6 +131,25 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
     if reframe == L.MANUAL and not crop_path:
         reframe = "center"
     sw, sh, has_audio = probe(os.path.abspath(video))
+
+    # frame checks (never fatal): weak opening frame, burned-in subtitles, chat strip
+    extras, penalty, region = {}, 0, None
+    try:
+        start, weak = F.fix_open(os.path.abspath(video), words, start, end, sw, sh,
+                                 shift_ok=reframe != L.MANUAL and not str(clip.get("reason", "")).startswith("edited"))
+        if weak:
+            extras["weak_open"] = True
+            penalty = 0 if clip.get("weak_open") else F.OPEN_PENALTY
+        frs = F.sample(os.path.abspath(video), start, end, sw, sh)
+        if F.burned_subs(frs):  # theirs are at the bottom: ours go to the top third
+            extras["burned_subs"] = True
+            style = {**(style or {}), "position": "top"}
+        chat = F.chat_strip(frs)
+        if chat:
+            extras["chat_box"] = chat
+            region = F.chat_region(chat, sw)
+    except Exception as e:  # noqa: BLE001
+        print(f"[frames] skipped ({e})", flush=True)
 
     inr = [w for w in words if w["end"] > start and w["start"] < end]
     cut_list = C.build_cuts(inr, start, end, silence_ms, remove_fillers, extra=cuts)
@@ -214,7 +237,7 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
     if reframe == L.MANUAL:
         reframe_used = L.MANUAL
 
-    base = f"{index:02d}_score{int(clip.get('score', 0))}_{_slug(clip.get('title', 'clip'))}{suffix}"
+    base = f"{index:02d}_score{max(0, int(clip.get('score', 0)) - penalty)}_{_slug(clip.get('title', 'clip'))}{suffix}"
     primary = aspects[0]
     files = {}
     logo = logo_file(brand_dir, brand) if brand_dir and brand else None
@@ -233,14 +256,14 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
                 comp = RF.composite_crop(track[1], divs, sw, sh, L.ASPECTS[aspect], cw, ch)
                 cw = comp["cw"]
             keys = RF.build_path(track[0], track[1], sw, cw, comp["panels"] if comp else None,
-                                 shot_info.get("cuts", ()))
+                                 shot_info.get("cuts", ()), region)
         ass_name = f"subs_{L.ASPECT_TAG[aspect]}.ass"
         with open(os.path.join(out_dir, ass_name), "w", encoding="utf-8") as f:
             f.write(build_ass(rw, 0.0, out_dur, title=clip.get("title") if title else None,
                               preset=caption_style, aspect=aspect, style=style, brand=brand,
                               band=bool(title and shot_info.get("overlay")),
                               stats=stats_out, verdict=verdict, bridges=bridges_out, verdict_at=verdict_at))
-        st = video_chain(aspect, sw, sh, reframe_used, keys, cam, game, crop_path, comp)
+        st = video_chain(aspect, sw, sh, reframe_used, keys, cam, game, crop_path, comp, region)
         st[-1] = st[-1].replace("[v0]", "[v1]")
         cst, vl, al = cut_chain(keep_in, dur_in, has_audio)
         st += cst
@@ -316,7 +339,19 @@ def render_all(video, words, clip, out_dir, index, nvenc=False, title=True,
     with open(os.path.join(out_dir, base + ".edit.json"), "w", encoding="utf-8") as f:
         json.dump(spec, f)
     return {"files": files, "file": files[primary], "srt": base + ".srt", "duration": out_dur,
-            "reframe_used": reframe_used, "base": base}
+            "reframe_used": reframe_used, "base": base, "extras": extras, "score_penalty": penalty, "start": start}
+
+
+def apply_extras(entry, res):
+    """Fold render_all's frame-check results into a clip entry (flags, weak-opening score cut, shifted start)."""
+    for k in ("weak_open", "burned_subs", "chat_box"):
+        entry.pop(k, None)
+    entry.update(res.get("extras") or {})
+    if res.get("score_penalty") and "score" in entry:
+        entry["score"] = max(0, int(entry["score"]) - res["score_penalty"])
+    if "start" in res and "start" in entry and res["start"] > entry["start"]:
+        entry["start"] = res["start"]
+    return entry
 
 
 def render_clip(video, words, clip, out_dir, index, nvenc=False, title=True,

@@ -32,12 +32,14 @@ def _segments(subjects):
     return segs
 
 
-def build_path(times, subjects, src_w, crop_w, panels=None, cuts=()):
+def build_path(times, subjects, src_w, crop_w, panels=None, cuts=(), region=None):
     """Crop-left-edge keyframes [(t, x)]: smoothed while one speaker holds the frame, a hard cut
     (keys one frame apart) when the speaker changes. `panels` ([(left, right)] source px, composite
     sources) keeps each speaker's crop inside the panel their face is in. `cuts` (camera-cut times)
-    put a speaker change that follows a camera cut exactly on the cut frame."""
-    lo, hi = 0, max(0, src_w - crop_w)
+    put a speaker change that follows a camera cut exactly on the cut frame. `region` (x0, x1) source
+    px bounds the crop (keeps a stream chat strip out of frame)."""
+    rl, rr = region or (0, src_w)
+    lo, hi = max(0, rl), max(rl, min(rr, src_w) - crop_w, 0)
     keys = []
     for a, b in _segments(subjects):
         if b <= a:
@@ -47,7 +49,7 @@ def build_path(times, subjects, src_w, crop_w, panels=None, cuts=()):
             fx = [s[0] for s in subjects[a:b] if s is not None]
             if fx:
                 pl, pr = panel_of(panels, float(np.median(fx)))
-                lo, hi = pl, max(pl, pr - crop_w)
+                lo, hi = max(pl, rl), max(pl, rl, min(pr, rr) - crop_w)
         xs = layout.smooth_path(ts, track_to_targets(subjects[a:b], src_w, crop_w), lo, hi,
                                 dead=crop_w * 0.08, vmax=src_w * 0.25, tau=0.45)
         seg = layout.simplify(ts, xs, tol=3.0)

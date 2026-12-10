@@ -633,3 +633,59 @@ def pick_clips(
     polish_titles(kept, model, context, snip, avoid_titles or ())
     dedupe_titles(kept, model, avoid_titles or (), context, snippet_for=snip)
     return kept
+
+
+def find_moments(words, duration, query, model="llama3.1:8b", min_s=8, max_s=75, window_s=600,
+                 context="", progress=None, ask=None):
+    """Every moment matching a free-text request ("every time he roasts a spending habit").
+    Returns [{start, end, title, reason}] sorted by start, snapped to sentence starts like the main
+    picker. `ask(prompt)` -> dict is injectable for tests; `progress(done, total)` after each window."""
+    ask = ask or (lambda p: _llm_json(p, model, 0.2, num_ctx=6144, timeout=600))
+    windows, start = [], 0.0
+    while start < duration:
+        chunk = [w for w in words if start <= w["start"] < start + window_s]
+        if chunk:
+            windows.append(chunk)
+        start += window_s
+    found = []
+    for i, chunk in enumerate(windows):
+        prompt = (
+            "You search a timestamped transcript for EVERY moment matching the user's request.\n"
+            f'REQUEST: "{str(query).strip()[:300]}"\n'
+            f"Return each matching moment as a self-contained clip between {min_s} and {max_s} seconds: "
+            "start where the moment starts (a full sentence), end on a clean finish. Only real matches, "
+            "no padding; return an empty list when nothing matches. Titles: 3-7 words, no swear words."
+            + _ctx_block(context)
+            + "\n\nTRANSCRIPT:\n" + "\n".join(_lines(chunk))
+            + '\n\nReturn STRICT JSON only: {"moments":[{"start":<seconds float>,"end":<seconds float>,'
+              '"title":"<3-7 word hook>","reason":"<why it matches, one sentence>"}]}'
+        )
+        try:
+            found += ask(prompt).get("moments") or []
+        except Exception as e:  # noqa: BLE001 - one bad window must not lose the rest
+            print(f"[find] window {i + 1} failed: {e}")
+        if progress:
+            progress(i + 1, len(windows))
+    out = []
+    for m in sorted((m for m in found if isinstance(m, dict)), key=lambda m: _num(m.get("start"))):
+        s, e = _num(m.get("start"), -1), _num(m.get("end"), -1)
+        if s < 0 or e <= s:
+            continue
+        s, e = _snap_start(words, s), min(duration, e)
+        if not min_s <= e - s <= max_s:
+            e = _snap_end(words, s, min_s, max_s, duration)
+        if e - s < min_s * 0.6 or (out and s < out[-1]["end"]):  # too short, or overlaps the previous pick
+            continue
+        title = str(m.get("title") or "").strip()[:80]
+        out.append({"start": s, "end": e, "title": "" if has_profanity(title) else title or "Found moment",
+                    "reason": str(m.get("reason") or "").strip()[:200]})
+    for c in out:
+        c["title"] = c["title"] or "Found moment"
+    return out[:30]
+
+
+def _num(v, default=0.0):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default

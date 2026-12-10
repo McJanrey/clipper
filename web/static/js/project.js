@@ -153,7 +153,10 @@ export function clipCard(pid, fam, onChange) {
   const dup = c.dup_check && c.dup_check.verdict === "duplicate"
     ? h("div", { class: "row wrap" }, h("span", { class: "chip neg", title: "Other channels already posted this moment in the last 48 hours, so auto-post skipped it." }, `Already posted by ${c.dup_check.hits} channels`)) : null;
 
-  return h("article", { class: "clip" }, media, h("div", { class: "body" }, h("h3", { title: c.title }, c.title || "Clip"), dup, about, why, bars,
+  const weak = c.weak_open
+    ? h("div", { class: "row wrap" }, h("span", { class: "chip", title: "The first frame is dark or empty and no better start was found within 2 seconds. Score lowered by 10." }, "Weak opening")) : null;
+
+  return h("article", { class: "clip" }, media, h("div", { class: "body" }, h("h3", { title: c.title }, c.title || "Clip"), dup, weak, about, why, bars,
     h("div", { class: "faint num", style: { fontSize: "12px" } }, `${fmtTime(c.start)} to ${fmtTime(c.end)} in source`),
     h("div", { class: "acts" }, h("a", { class: "btn sm", href: `#/clip/${encodeURIComponent(pid)}/${encodeURIComponent(c.file)}` }, icon("pencil"), "Edit"), dl, cp, sch, del)));
 }
@@ -209,6 +212,20 @@ export async function render(page, pid) {
         h("button", { class: "btn danger", onclick: async () => { if (await deleteProject(p)) location.hash = "#/projects"; } }, icon("trash"), "Delete"))));
   }
 
+  // "Find every moment where ...": the server asks the local LLM, renders matches as new clips, progress shows in the usual card
+  function findBox(p) {
+    if (p.mode === "live" || p.status === "running") return null;
+    const q = h("input", { class: "input", maxlength: 300, placeholder: "Find moments, e.g. every time he roasts a spending habit", "aria-label": "Find moments by description" });
+    const go = h("button", { class: "btn", type: "submit" }, icon("search"), "Find");
+    return h("form", { class: "row", style: { margin: "0 0 16px" }, onsubmit: async (e) => {
+      e.preventDefault();
+      if (q.value.trim().length < 3) return;
+      go.disabled = true;
+      try { await api(`/api/projects/${encodeURIComponent(pid)}/find`, { method: "POST", body: { query: q.value } }); load(); }
+      catch (err) { toast(err.message, "error"); go.disabled = false; }
+    } }, q, go);
+  }
+
   function drawClips(p) {
     clear(body);
     // a live session stays "running" for the whole stream: show its clips as they land
@@ -220,7 +237,7 @@ export async function render(page, pid) {
       return;
     }
     const fams = clipFamilies(p.clips);
-    body.append(h("div", { class: "section-title" }, h("span", null, "Clips"), h("span", { class: "faint", style: { fontSize: "13px" } }, `Best score first`)),
+    body.append(findBox(p), h("div", { class: "section-title" }, h("span", null, "Clips"), h("span", { class: "faint", style: { fontSize: "13px" } }, `Best score first`)),
       h("div", { class: "cgrid" }, fams.map((f) => clipCard(pid, f, load))));
   }
 
