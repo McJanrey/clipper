@@ -17,7 +17,7 @@ import time
 from clipper.transcribe import transcribe
 from clipper.pick import ensure_ollama
 from clipper.detect import detect_clips, interval_clips
-from clipper.render import render_all
+from clipper.render import render_all, apply_extras
 from clipper import brand as BRAND
 from clipper.layout import ASPECTS
 from clipper.fetch import is_url, download, title_of
@@ -108,6 +108,9 @@ def main():
     if is_url(args.input) and title_of(source):  # the web app names the project after the video
         with open(os.path.join(out_dir, "source_title.txt"), "w", encoding="utf-8") as f:
             f.write(title_of(source))
+        if title_of(source, "channel"):  # creator name: weights, series and exclude match on it
+            with open(os.path.join(out_dir, "source_uploader.txt"), "w", encoding="utf-8") as f:
+                f.write(title_of(source, "channel"))
 
     t0 = time.time()
     words, duration, wav = transcribe(source, args.model, prefer_cuda=not args.no_cuda)
@@ -178,10 +181,10 @@ def main():
                            reframe=args.reframe, cam_box=cam_box, game_box=game_box,
                            style=style, brand=brand, brand_dir=args.settings_dir,
                            silence_ms=args.silence_ms, remove_fillers=args.remove_fillers)
-            results.append({**c, "file": r["file"], "files": r["files"], "srt": r["srt"],
-                            "base": r["base"], "duration": round(r["duration"], 2),
-                            "reframe_used": r["reframe_used"], "caption_style": args.caption_style,
-                            "version": 1})
+            results.append(apply_extras({**c, "file": r["file"], "files": r["files"], "srt": r["srt"],
+                                         "base": r["base"], "duration": round(r["duration"], 2),
+                                         "reframe_used": r["reframe_used"], "caption_style": args.caption_style,
+                                         "version": 1}, r))
         except Exception as e:  # noqa: BLE001
             print(f"[render] clip {i} failed: {e}")
 

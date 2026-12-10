@@ -281,6 +281,32 @@ def pick(clips, posted, min_score, since=0, weights=None):
     return sorted(left, key=lambda c: (-(c.get("score") or 0) * w(c), -(c.get("created") or 0), c["clip_file"]))
 
 
+def effective_weights(st):
+    """Learned creator weight x manual boost (autopost.json "boost", e.g. {"caleb hammer": 1.3})."""
+    w, boost = st.get("weights") or {}, st.get("boost") or {}
+    return {k: round(w.get(k, 1.0) * boost.get(k, 1.0), 3) for k in set(w) | set(boost)}
+
+
+def explore_first(ranked, learned, explored_on, today):
+    """Once a day, the best clip from a creator with no learned weight yet (too few Shorts to judge)
+    goes first, so new creators get tried instead of being buried under proven ones forever."""
+    if explored_on == today:
+        return ranked
+    for i, c in enumerate(ranked):
+        if c.get("uploader") and c["uploader"].lower() not in learned:  # unknown creator is not a new one
+            return [{**c, "explore": True}] + ranked[:i] + ranked[i + 1:]
+    return ranked
+
+
+def series_title(title, series):
+    """'Title #Shorts' -> 'Title | Series #Shorts' when it fits YouTube's 100 chars; else unchanged."""
+    if not series or series.lower() in (title or "").lower():
+        return title
+    base, tag = (title[:-len(SRC.SHORTS_TAG)], SRC.SHORTS_TAG) if title.endswith(SRC.SHORTS_TAG) else (title, "")
+    new = f"{base} | {series}{tag}"
+    return new if len(new) <= SRC.TITLE_MAX else title
+
+
 def source_key(src):
     """Same video whether it came from a URL or a local copy: YouTube id, else file name stem."""
     m = re.search(r"(?:v=|youtu\.be/|shorts/|live/)([\w-]{11})", src or "")
@@ -298,7 +324,11 @@ def plan(st, now_utc, items, clips, preview=False):
     now_et = SRC.to_eastern(_iso(now_utc))
     taken = [SRC.to_eastern(i["publish_at"]) for i in items if i.get("publish_at")]
     posted = {i.get("clip_file") for i in items}
-    ranked = pick(clips, posted, st["min_score"], st.get("since") or 0, st.get("weights"))
+    learned = st.get("weights") or {}
+    ranked = pick(clips, posted, st["min_score"], st.get("since") or 0, effective_weights(st))
+    ranked = explore_first(ranked, learned, st.get("explored_on"), now_et.date().isoformat())
+    ranked = [{**c, "title": series_title(c["title"], (st.get("series") or {}).get((c.get("uploader") or "").lower()))}
+              for c in ranked]
     fast, used = [], set(st.get("fast_sessions") or [])
     for c in ranked:  # post first: a fresh live clip takes the next whole hour, max one per session
         sid = c.get("session")

@@ -257,3 +257,31 @@ class Reviews(unittest.TestCase):
             AP.append_reviews(d, [{"video_id": "a"}])
             AP.append_reviews(d, [{"video_id": "b"}, {"video_id": "c"}])
             self.assertEqual([r["video_id"] for r in AP.load_reviews(d, 2)], ["b", "c"])
+
+
+class BoostExploreSeries(unittest.TestCase):
+    def test_boost_multiplies_learned_weight(self):
+        w = AP.effective_weights({"weights": {"caleb hammer": 1.13, "caseoh_": 0.77}, "boost": {"caleb hammer": 1.3}})
+        self.assertEqual(w, {"caleb hammer": 1.469, "caseoh_": 0.77})
+
+    def test_explore_moves_untested_creator_first_once_a_day(self):
+        a = {**clip(1, 95), "uploader": "Caleb Hammer"}
+        b = {**clip(2, 90), "uploader": "New Guy"}
+        out = AP.explore_first([a, b], {"caleb hammer": 1.1}, None, "2026-12-01")
+        self.assertEqual([c["clip_file"] for c in out], ["p/02.mp4", "p/01.mp4"])
+        self.assertTrue(out[0]["explore"])
+        self.assertEqual(AP.explore_first([a, b], {"caleb hammer": 1.1}, "2026-12-01", "2026-12-01"), [a, b])
+
+    def test_series_title(self):
+        self.assertEqual(AP.series_title("She Refuses #Shorts", "Financial Audit"), "She Refuses | Financial Audit #Shorts")
+        self.assertEqual(AP.series_title("Financial Audit Chaos #Shorts", "Financial Audit"), "Financial Audit Chaos #Shorts")
+        long = "x" * 90 + " #Shorts"
+        self.assertEqual(AP.series_title(long, "Financial Audit"), long)
+
+    def test_plan_applies_series_and_explore(self):
+        st = {**ON, "min_score": 0, "weights": {"caleb hammer": 1.1}, "series": {"caleb hammer": "Financial Audit"}}
+        cs = [{**clip(1, 95), "uploader": "Caleb Hammer", "title": "A #Shorts"},
+              {**clip(2, 80), "uploader": "New Guy", "title": "B #Shorts"}]
+        todo = AP.plan(st, NOW, [], cs)
+        self.assertTrue(todo[0][0]["explore"])
+        self.assertEqual(todo[1][0]["title"], "A | Financial Audit #Shorts")

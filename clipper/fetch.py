@@ -11,11 +11,11 @@ def is_url(s: str) -> bool:
     return s.lower().startswith(("http://", "https://", "www."))
 
 
-def title_of(video_path: str) -> str:
-    """Real title of a downloaded video from yt-dlp's <id>.info.json next to it, '' when unknown."""
+def title_of(video_path: str, key: str = "title") -> str:
+    """A field of yt-dlp's <id>.info.json next to the download (title, channel...), '' when unknown."""
     try:
         with open(os.path.splitext(video_path)[0] + ".info.json", encoding="utf-8") as f:
-            return " ".join(str(json.load(f).get("title") or "").split())
+            return " ".join(str(json.load(f).get(key) or "").split())
     except (OSError, ValueError, AttributeError):
         return ""
 

@@ -151,13 +151,20 @@ def _real_title(outdir, req) -> str:
     return t
 
 
+def _saved(path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
 def _write_meta(job_id: str, req: "ClipReq", status: str, clip_count: int = 0):
     outdir = JOBS_DIR / job_id
     outdir.mkdir(parents=True, exist_ok=True)
     meta = {
         "id": job_id, "source": req.source,
         "title": _real_title(outdir, req),
-        "thumbnail": req.vid_thumb or "", "uploader": req.uploader or "",
+        "thumbnail": req.vid_thumb or "", "uploader": req.uploader or _saved(outdir / "source_uploader.txt"),
         "duration": req.duration, "created": JOBS.get(job_id, {}).get("t0", time.time()),
         "mode": "interval" if req.interval else "viral",
         "status": status, "clip_count": clip_count,
@@ -1942,6 +1949,10 @@ def _autopost_run():
             if c.get("fast"):  # one fast post per live session, remembered across runs
                 cur = AP.load(str(SOURCES_DIR))
                 cur["fast_sessions"] = ((cur.get("fast_sessions") or []) + [c["session"]])[-200:]
+                AP.save(str(SOURCES_DIR), cur)
+            if c.get("explore"):  # one untested-creator post per ET day
+                cur = AP.load(str(SOURCES_DIR))
+                cur["explored_on"] = slot.date().isoformat()
                 AP.save(str(SOURCES_DIR), cur)
         AP_STATE["last_error"] = None
     except YTS.YTError as e:
