@@ -41,6 +41,7 @@ from clipper import projects as PRJ
 from clipper import twitch as TW
 from clipper import livewatch as LW
 from clipper import ytstats as YTS
+from clipper import ytwatch as YW
 from clipper import drive as DR
 from clipper import updater as UPD
 from clipper import autopost as AP
@@ -1151,13 +1152,17 @@ def sources_list():
 @app.post("/api/sources")
 def sources_create(body: dict):
     prof, errs = SRC.create_profile(SOURCES_DIR, body)
+    if prof:
+        _watch_kick(prof["slug"], False, prof)
     return prof if prof else _err(errs)
 
 
 @app.put("/api/sources/{slug}")
 def sources_update(slug: str, body: dict):
+    was_on = bool((SRC.get_profile(SOURCES_DIR, slug) or {}).get("watch"))
     prof, errs = SRC.update_profile(SOURCES_DIR, slug, body)
     if prof:
+        _watch_kick(slug, was_on, prof)
         return prof
     return _err(errs, 404 if errs == ["source not found"] else 400)
 
@@ -1232,14 +1237,90 @@ def sources_run(slug: str):
         return _err("source not found", 404)
     if not prof["links"]:
         return _err("this source has no video links yet")
+    return {"id": _start_batch(prof, prof["links"])}
+
+
+def _start_batch(prof: dict, urls: list) -> str:
     bid = uuid.uuid4().hex[:8]
     BATCHES[bid] = {
-        "id": bid, "slug": slug, "status": "running", "created": time.time(),
-        "items": [{"url": u, "status": "queued", "job_id": "", "clips": 0, "error": ""}
-                  for u in prof["links"]],
+        "id": bid, "slug": prof["slug"], "status": "running", "created": time.time(),
+        "items": [{"url": u, "status": "queued", "job_id": "", "clips": 0, "error": ""} for u in urls],
     }
     threading.Thread(target=_run_batch, args=(bid, prof), daemon=True).start()
-    return {"id": bid}
+    return bid
+
+
+# ---------- YouTube upload watcher ----------
+WATCH_EVERY = 900  # seconds between checks of every watched source
+WATCH_LOCK = threading.Lock()  # one check at a time; also keeps the timer and "check now" apart
+
+
+def _batch_running(slug: str) -> bool:
+    return any(b["slug"] == slug and b["status"] == "running" for b in list(BATCHES.values()))
+
+
+def _watch_check(slug: str):
+    with WATCH_LOCK:
+        prof = SRC.get_profile(SOURCES_DIR, slug)
+        if not prof or not prof.get("watch"):
+            return
+        st, old_id, urls = YW.load_state(SOURCES_DIR, slug), prof.get("channel_id"), []
+        try:
+            urls = YW.poll(prof, st, can_queue=not _batch_running(slug))
+        except Exception as e:  # noqa: BLE001 - one bad source never stops the loop
+            st["last_error"] = str(e)[:200]
+        YW.touch(st)
+        if urls:
+            prof["links"] = list(dict.fromkeys(prof["links"] + urls))[-200:]
+        if urls or prof.get("channel_id") != old_id:
+            clean, _ = SRC.validate_profile(prof)  # same cleaning as the Edit form; links are pre-trimmed to 200
+            SRC.save_profile(SOURCES_DIR, slug, clean)
+        YW.save_state(SOURCES_DIR, slug, st)
+        if urls:
+            _start_batch(prof, urls)
+
+
+def _watch_kick(slug: str, was_on: bool, prof: dict):
+    """After a save: turning the watcher on starts fresh (seed, no backfill) and checks right away."""
+    if prof.get("watch") and not was_on:
+        YW.reset_state(SOURCES_DIR, slug)
+        threading.Thread(target=_watch_check, args=(slug,), daemon=True).start()
+
+
+def _watch_timer():
+    def loop():
+        time.sleep(180)
+        while True:
+            for p in SRC.list_profiles(SOURCES_DIR):
+                if p.get("watch"):
+                    try:
+                        _watch_check(p["slug"])
+                    except Exception:  # noqa: BLE001
+                        pass
+            time.sleep(WATCH_EVERY)
+    threading.Thread(target=loop, daemon=True, name="ytwatch").start()
+
+
+@app.get("/api/sources/{slug}/watch")
+def sources_watch(slug: str):
+    prof = SRC.get_profile(SOURCES_DIR, slug)
+    if not prof:
+        return _err("source not found", 404)
+    st = YW.load_state(SOURCES_DIR, slug)
+    return {"enabled": bool(prof.get("watch")), "channel_id": prof.get("channel_id", ""),
+            "last_check": st.get("last_check", 0), "last_error": st.get("last_error", ""),
+            "seen": len(st.get("seen") or [])}
+
+
+@app.post("/api/sources/{slug}/watch/check")
+def sources_watch_check(slug: str):
+    prof = SRC.get_profile(SOURCES_DIR, slug)
+    if not prof:
+        return _err("source not found", 404)
+    if not prof.get("watch"):
+        return _err("turn on auto-clip for this source first")
+    threading.Thread(target=_watch_check, args=(slug,), daemon=True).start()
+    return {"started": True}
 
 
 @app.get("/api/batches/{batch_id}")
@@ -1305,7 +1386,7 @@ def _live_process(spec: dict) -> dict:
 def _live_package(ch: dict, project_id: str, pdir: str, entry: dict, link: str) -> dict:
     prof = SRC.get_profile(SOURCES_DIR, ch.get("source_slug") or "")
     if not prof:
-        prof = {"slug": f"twitch-{ch['login']}", "name": ch["login"], "channel_url": link,
+        prof = {"slug": f"{ch.get('platform', 'twitch')}-{ch['login']}", "name": ch["login"], "channel_url": link,
                 "credit_template": ch.get("credit") or SRC.DEFAULT_CREDIT,
                 "description_template": SRC.DEFAULT_DESC, "hashtags": []}
     elif ch.get("credit"):
@@ -1329,6 +1410,7 @@ def _live_startup():
     if os.environ.get("CLIPPER_LIVE", "1") != "0":
         DR.start_timer()
         _autopost_timer()
+        _watch_timer()
     if os.environ.get("CLIPPER_LIVE", "1") != "0":
         live().start()
 

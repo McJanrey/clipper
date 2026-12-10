@@ -1,7 +1,7 @@
 import { h, api, icon, clear, toast, modal, confirmDialog, skeletons, emptyState, errorState, store, fmtNum, switchEl } from "./core.js";
 import { projectCard } from "./projects.js";
 
-const BLANK = { name: "", channel_url: "", links: [], credit_template: "Clip from {name}, full video: {link}", hashtags: [], description_template: "{title}\n\n{credit}\n\n{hashtags}", min_s: 15, max_s: 59, min_score: 72, caption_style: "karaoke", prompt: "", notes: "", policy: "", permission: false, reframe: "auto", cam_box: null };
+const BLANK = { name: "", channel_url: "", links: [], credit_template: "Clip from {name}, full video: {link}", hashtags: [], description_template: "{title}\n\n{credit}\n\n{hashtags}", min_s: 15, max_s: 59, min_score: 72, caption_style: "karaoke", prompt: "", notes: "", policy: "", watch: false, permission: false, reframe: "auto", cam_box: null };
 
 export async function render(page) {
   let poll = null, destroyed = false;
@@ -20,8 +20,11 @@ export async function render(page) {
     try { items = await api("/api/sources"); } catch (e) { clear(list).append(errorState(e.message, loadList)); return; }
     clear(list);
     if (!items.length) { list.replaceWith(h("div", { id: "empty-src" }, emptyState({ ic: "tv", title: "No sources yet", text: "A source holds the links you want to clip, the credit line, hashtags and the permission note for one channel.", action: h("button", { class: "btn primary", onclick: () => form(null) }, icon("plus"), "New source") }))); return; }
+    const watches = {};
+    await Promise.all(items.filter((p) => p.watch).map(async (p) => { try { watches[p.slug] = await api(`/api/sources/${p.slug}/watch`); } catch { /* chip just won't show */ } }));
     items.forEach((p) => list.append(h("article", { class: "card scard" },
       h("div", null, h("h3", null, p.name), h("p", { class: "muted num", style: { marginTop: "2px" } }, `${p.links.length} ${p.links.length === 1 ? "link" : "links"}, ${p.min_s} to ${p.max_s} s, score ${p.min_score}+`)),
+      watches[p.slug] ? watchChip(watches[p.slug]) : null,
       p.permission ? h("span", { class: "chip" }, icon("check"), "Clipping allowed")
         : h("span", { class: "chip" }, icon("info"), "Permission not ticked: uploads won't schedule"),
       p.policy ? h("p", { class: "muted", style: { display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" } }, p.policy) : null,
@@ -33,6 +36,13 @@ export async function render(page) {
           if (!(await confirmDialog({ title: `Delete "${p.name}"?`, body: "The profile is removed. Clips already made and tracker rows are kept.", confirm: "Delete source", danger: true }))) return;
           try { await api(`/api/sources/${p.slug}`, { method: "DELETE" }); toast("Source deleted"); render(clear(page)); } catch (e) { toast(e.message, "error"); }
         } }, icon("trash"))))));
+  }
+
+  function watchChip(w) {
+    if (w.last_error) return h("span", { class: "chip", style: { color: "#ff8a8e" }, title: w.last_error }, icon("alert"), `Watch error: ${w.last_error}`);
+    if (!w.last_check) return h("span", { class: "chip" }, icon("info"), "Watching uploads, first check pending");
+    const m = Math.max(0, Math.round((Date.now() / 1000 - w.last_check) / 60));
+    return h("span", { class: "chip" }, icon("check"), `Watching uploads, checked ${m} min ago`);
   }
 
   // ---- run queue ----
@@ -92,12 +102,14 @@ export async function render(page) {
     const prompt = inp(v.prompt, { maxlength: 500 });
     const policy = h("textarea", { class: "textarea", rows: 3, maxlength: 1000, value: v.policy, placeholder: "Who said yes, the terms, a link to proof" });
     const perm = h("input", { type: "checkbox", checked: !!v.permission });
+    const watch = h("input", { type: "checkbox", checked: !!v.watch });
     const reframeSel = h("select", { class: "select" }, ["auto", "center", "split"].map((r) => h("option", { value: r }, r === "auto" ? "auto (faces, split when the facecam shows)" : r === "split" ? "split (facecam on top)" : "centre crop")));
     reframeSel.value = v.reframe || "auto";
     const notes = h("textarea", { class: "textarea", rows: 3, maxlength: 2000, value: v.notes });
     const err = h("p", { class: "hint", style: { color: "#ff8a8e", whiteSpace: "pre-line" }, role: "alert" });
     const { close } = modal(h("div", { class: "dlg" }, h("h2", null, p ? `Edit ${p.name}` : "New source"),
       h("div", { class: "grid cols-2" }, f("Name", name), f("Channel or stream URL", channel)),
+      h("label", { class: "row", style: { alignItems: "flex-start", gap: "10px" } }, watch, h("span", { class: "muted", style: { fontSize: "13px" } }, "Auto-clip new uploads from this channel. Needs the Channel URL. Checks every 15 minutes, skips Shorts and live streams, and ignores videos already on the channel.")),
       f("Source video links", links, "One per line, http or https"),
       h("div", { class: "grid cols-2" }, f("Credit line", credit, "Placeholders: {name} {link} {channel}"), f("Hashtags", tags, "Space or comma separated, up to 15")),
       f("Description template", desc, "Placeholders: {title} {hashtags} {credit}"),
@@ -111,7 +123,7 @@ export async function render(page) {
         const btn = e.currentTarget; btn.setAttribute("aria-busy", "true");
         const body = { name: name.value, channel_url: channel.value.trim(), links: links.value.split("\n"), credit_template: credit.value, hashtags: tags.value, description_template: desc.value,
           min_s: mn.value, max_s: mx.value, min_score: sc.value, caption_style: cap.value, prompt: prompt.value, policy: policy.value, notes: notes.value, time_spent_min: p ? p.time_spent_min : 0,
-          permission: perm.checked, reframe: reframeSel.value, cam_box: p ? p.cam_box : null };
+          watch: watch.checked, permission: perm.checked, reframe: reframeSel.value, cam_box: p ? p.cam_box : null };
         try { await api(p ? `/api/sources/${p.slug}` : "/api/sources", { method: p ? "PUT" : "POST", body }); close(); toast("Source saved"); render(clear(page)); }
         catch (er) { err.textContent = er.message.split(", ").join("\n"); btn.removeAttribute("aria-busy"); }
       } }, "Save source"))), { wide: true, label: "Source profile" });

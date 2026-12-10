@@ -20,7 +20,8 @@ TITLE_MAX = 100
 DESC_MAX = 5000
 SHORTS_TAG = " #Shorts"
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-RESERVED = {"tracker", "web", "schedule", "drive", "autopost"}  # schedule/drive/autopost.json live beside the profiles
+RESERVED = {"tracker", "web", "schedule", "drive", "autopost", "watch"}  # schedule/drive/autopost.json live beside the profiles; watch/ holds upload-watcher state
+CHANNEL_ID_RE = re.compile(r"^UC[\w-]{22}$")
 LOCK = threading.RLock()
 
 DEFAULT_CREDIT = "Clip from {name}, full video: {link}"
@@ -134,9 +135,19 @@ def validate_profile(data):
         errs.append("Unknown caption preset")
         cap = "karaoke"
 
+    watch = bool(data.get("watch"))
+    if watch and not channel:
+        errs.append("Channel URL is required to auto-clip new uploads")
+    channel_id = _text(data.get("channel_id"), 40, "Channel id", errs)
+    if channel_id and not CHANNEL_ID_RE.match(channel_id):
+        errs.append("Channel id is not a YouTube channel id")
+        channel_id = ""
+
     clean = {
         "name": name,
         "channel_url": channel,
+        "watch": watch,
+        "channel_id": channel_id,
         "links": links,
         "credit_template": _text(data.get("credit_template"), 300, "Credit line", errs, DEFAULT_CREDIT) or DEFAULT_CREDIT,
         "hashtags": tags,
@@ -199,6 +210,8 @@ def get_profile(d, slug):
         p.setdefault("permission", bool((p.get("policy") or "").strip()))
         p.setdefault("reframe", "auto")
         p.setdefault("cam_box", None)
+        p.setdefault("watch", False)
+        p.setdefault("channel_id", "")
         return p
     except (OSError, ValueError):
         return None
@@ -228,8 +241,13 @@ def create_profile(d, data):
 
 
 def update_profile(d, slug, data):
-    if not get_profile(d, slug):
+    old = get_profile(d, slug)
+    if not old:
         return None, ["source not found"]
+    if isinstance(data, dict):
+        # the resolved channel id is ours to keep, never the client's; a new channel URL means a new id
+        same = str(data.get("channel_url") or "").strip() == old.get("channel_url", "")
+        data = {**data, "channel_id": old.get("channel_id", "") if same else ""}
     clean, errs = validate_profile(data)
     if errs:
         return None, errs

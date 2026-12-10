@@ -7,6 +7,8 @@ export async function render(page) {
   const err = h("p", { class: "hint", style: { color: "#ff8a8e" }, role: "alert" });
 
   // add form
+  const platform = h("select", { class: "select", "aria-label": "Platform", onchange: () => { login.placeholder = platform.value === "youtube" ? "@handle or channel URL" : "Twitch channel name"; login.maxLength = platform.value === "youtube" ? 200 : 25; } },
+    h("option", { value: "twitch" }, "Twitch"), h("option", { value: "youtube" }, "YouTube"));
   const login = h("input", { class: "input", maxlength: 25, placeholder: "Twitch channel name", "aria-label": "Channel login" });
   const num = (v, o) => h("input", { class: "input", type: "number", value: v, ...o });
   const chunk = num(10, { min: 1, max: 60 }), score = num(72, { min: 0, max: 100 }), max = num(20, { min: 1, max: 200 });
@@ -16,16 +18,17 @@ export async function render(page) {
   const add = h("button", { class: "btn primary", onclick: async () => {
     add.setAttribute("aria-busy", "true"); err.textContent = "";
     try {
-      await api("/api/live/channels", { method: "POST", body: { login: login.value.trim(), chunk_s: Math.round((+chunk.value || 10) * 60), min_score: +score.value, max_clips: +max.value, source_slug: src.value } });
+      const who = platform.value === "youtube" ? { platform: "youtube", url: login.value.trim() } : { login: login.value.trim() };
+      await api("/api/live/channels", { method: "POST", body: { ...who, chunk_s: Math.round((+chunk.value || 10) * 60), min_score: +score.value, max_clips: +max.value, source_slug: src.value } });
       login.value = ""; toast("Channel added"); load();
     } catch (e) { err.textContent = e.message; } finally { add.removeAttribute("aria-busy"); }
   } }, icon("plus"), "Add channel");
 
   page.append(
-    h("div", { class: "page-head" }, h("div", null, h("h1", null, "Live"), h("p", null, "Watches public Twitch channels without a login, records while they are live and clips each finished chunk. Nothing is uploaded anywhere."))),
+    h("div", { class: "page-head" }, h("div", null, h("h1", null, "Live"), h("p", null, "Watches public Twitch or YouTube channels without a login, records while they are live and clips each finished chunk. Nothing is uploaded anywhere."))),
     h("div", { class: "stack-lg" }, warn,
       h("section", { class: "panel stack" }, h("h2", null, "Watch a channel"),
-        h("div", { class: "grid", style: { gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", alignItems: "end" } }, f("Channel", login), f("Chunk (minutes)", chunk), f("Minimum score", score), f("Max clips per stream", max), f("Source profile", src), add), err),
+        h("div", { class: "grid", style: { gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", alignItems: "end" } }, f("Platform", platform), f("Channel", login), f("Chunk (minutes)", chunk), f("Minimum score", score), f("Max clips per stream", max), f("Source profile", src), add), err),
       h("section", null, h("div", { class: "section-title" }, h("span", null, "Channels")), chans),
       h("section", null, h("div", { class: "section-title" }, h("span", null, "Sessions")), sessions),
       h("section", null, h("div", { class: "section-title" }, h("span", null, "Recent activity")), h("div", { class: "card", style: { padding: "12px" } }, events))));
@@ -54,15 +57,15 @@ export async function render(page) {
     clear(chans);
     if (!d.channels.length) { chans.append(h("div", { style: { gridColumn: "1 / -1" } }, emptyState({ ic: "radio", title: "No channels yet", text: "Add a channel above. Clipper checks it every minute and starts recording when it goes live." }))); return; }
     d.channels.forEach((c) => {
-      const s = c.session;
+      const s = c.session, yt = c.platform === "youtube";
       const rec = !!(s && s.recording);
       const state = !c.enabled ? "Disabled" : rec ? "Recording" : s ? s.state : c.live ? "Live, waiting for a slot" : "Offline";
       const put = (b) => api(`/api/live/channels/${encodeURIComponent(c.login)}`, { method: "PUT", body: b });
       const notes = h("input", { class: "input sm", maxlength: 1000, placeholder: "Permission notes: who said yes, link", value: c.notes || "", "aria-label": `Permission notes for ${c.login}`, onchange: async (e) => { try { await put({ notes: e.target.value }); toast("Notes saved"); } catch (er) { toast(er.message, "error"); } } });
       const perm = h("input", { type: "checkbox", checked: !!c.permission, onchange: async (e) => { try { await put({ permission: e.target.checked }); toast("Saved"); } catch (er) { toast(er.message, "error"); e.target.checked = !e.target.checked; } } });
       chans.append(h("article", { class: "card ch" },
-        h("div", { class: "row between" }, h("h3", null, h("i", { class: `status-dot ${rec ? "neg" : c.live ? "run" : ""}` }), c.login),
-          h("span", { class: `chip ${rec ? "neg" : ""}` }, state)),
+        h("div", { class: "row between" }, h("h3", null, h("i", { class: `status-dot ${rec ? "neg" : c.live ? "run" : ""}` }), yt ? c.url.replace(/^https:\/\/www\.youtube\.com\//, "") : c.login),
+          h("span", { class: "row", style: { gap: "6px" } }, h("span", { class: "chip" }, yt ? "YouTube" : "Twitch"), h("span", { class: `chip ${rec ? "neg" : ""}` }, state))),
         c.live ? h("p", { class: "muted" }, `${c.viewers.toLocaleString()} viewers${c.game ? ", " + c.game : ""}`) : null,
         c.title ? h("p", { class: "faint", style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, title: c.title }, c.title) : null,
         chSettings(c, put, s),

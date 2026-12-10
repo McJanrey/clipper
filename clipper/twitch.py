@@ -8,6 +8,7 @@ import re
 import tempfile
 import threading
 from collections import deque
+from urllib.parse import unquote, urlparse
 
 from . import layout as LAY
 from .captions import CAPTION_PRESETS
@@ -58,15 +59,59 @@ def validate_settings(data, base=None):
     return d, errs
 
 
+YT_HANDLE_RE = re.compile(r"^[\w.\-]{3,30}$")
+YT_UC_RE = re.compile(r"^UC[\w-]{22}$")
+YT_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com"}
+
+
+def parse_youtube_channel(raw):
+    """'@name', 'name' or a youtube.com channel URL -> (canonical url, channel key), else ('', '').
+    The key is 'yt_' + sanitized handle (lowercase a-z0-9_, 25 chars max) so it passes valid_login."""
+    raw = str(raw or "").strip()
+    ident = ""
+    if re.match(r"(https?://|(www\.|m\.)?youtube\.com)", raw, re.I):
+        try:
+            u = urlparse(raw if "//" in raw else "https://" + raw)
+        except ValueError:
+            return "", ""
+        seg = [x for x in u.path.split("/") if x]
+        if (u.hostname or "").lower() not in YT_HOSTS or not seg:
+            return "", ""
+        if seg[0].startswith("@"):
+            ident = seg[0]
+        elif seg[0] == "channel" and len(seg) > 1:
+            ident = seg[1]
+    else:
+        ident = raw if raw.startswith("@") else "@" + raw
+    if ident.startswith("@"):
+        h = unquote(ident[1:])
+        if not YT_HANDLE_RE.match(h):
+            return "", ""
+        url, name = f"https://www.youtube.com/@{h}", h
+    elif YT_UC_RE.match(ident):
+        url, name = f"https://www.youtube.com/channel/{ident}", ident
+    else:
+        return "", ""
+    return url, "yt_" + re.sub(r"[^a-z0-9_]", "_", name.lower())[:22]
+
+
 def validate_channel(data, base=None):
     """Return (clean_channel, errors). Unknown keys dropped, every value clamped."""
     errs = []
     if not isinstance(data, dict):
         return {}, ["body must be an object"]
     b = base or {}
-    login = str(data.get("login", b.get("login", ""))).strip().lower().lstrip("@")
-    if not valid_login(login):
-        errs.append("login must be 3-25 characters: a-z, 0-9, _")
+    platform = data.get("platform", b.get("platform", "twitch"))
+    url = ""
+    if platform == "youtube":
+        url, login = parse_youtube_channel(data.get("url", b.get("url", "")))
+        if not url:
+            errs.append("enter a YouTube @handle or channel URL")
+    else:
+        platform = "twitch"
+        login = str(data.get("login", b.get("login", ""))).strip().lower().lstrip("@")
+        if not valid_login(login):
+            errs.append("login must be 3-25 characters: a-z, 0-9, _")
     asp = data.get("aspects", b.get("aspects") or ["9:16"])
     asp = [a for a in dict.fromkeys(asp if isinstance(asp, list) else []) if a in LAY.ASPECTS]
     reframe = data.get("reframe", b.get("reframe", "auto"))
@@ -87,6 +132,8 @@ def validate_channel(data, base=None):
         errs.append("notes/credit too long")
     clean = {
         "login": login,
+        "platform": platform,
+        "url": url,  # YouTube channel page; empty for Twitch
         "enabled": bool(data.get("enabled", b.get("enabled", True))),
         "source_slug": slug or "",
         "credit": credit[:300],

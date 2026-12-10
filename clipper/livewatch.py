@@ -15,8 +15,10 @@ import threading
 import time
 import urllib.request
 from datetime import datetime
+from html import unescape
 
 from . import twitch as T
+from . import ytwatch as YW
 from .pick import build_context
 
 GQL_URL = "https://gql.twitch.tv/gql"
@@ -40,6 +42,23 @@ def gql_live(login):
         return None
     return {"viewers": st.get("viewersCount") or 0, "title": st.get("title") or "",
             "game": (st.get("game") or {}).get("name", "")}
+
+
+def parse_yt_live(html):
+    """None if the /live page is not a running stream, else {viewers,title,game}. Pure (fixture-tested)."""
+    if '"isUpcoming":true' in html:
+        return None
+    canonical = re.search(r'<link rel="canonical" href="https://www\.youtube\.com/watch\?v=', html)
+    if '"isLiveNow":true' not in html and not ('"isLive":true' in html and canonical):
+        return None
+    m = re.search(r'<meta property="og:title" content="([^"]*)"', html)
+    # viewers stay 0: the page has no reliable concurrent-viewer field
+    return {"viewers": 0, "title": unescape(m.group(1)) if m else "", "game": ""}
+
+
+def yt_live(channel_url):
+    """Same contract as gql_live for a YouTube channel (its /live page). Raises on network error."""
+    return parse_yt_live(YW.http_get(channel_url.rstrip("/") + "/live"))
 
 
 def parse_irc_lines(buf):
@@ -104,11 +123,11 @@ def start_chat(login, logpath):
 class Recorder:
     """streamlink (handles Twitch ad filtering) -> ffmpeg segment muxer (-c copy, mpegts chunks)."""
 
-    def __init__(self, login, quality, pattern, chunk_s):
+    def __init__(self, login, quality, pattern, chunk_s, url=None):
         self.procs = []
         sl = subprocess.Popen(
             [sys.executable, "-m", "streamlink", "--stdout", "--loglevel", "error",
-             f"https://www.twitch.tv/{login}", quality],
+             url or f"https://www.twitch.tv/{login}", quality],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
         ff = subprocess.Popen(
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-c", "copy",
@@ -186,7 +205,8 @@ def free_gb(path):
 
 class Deps:
     """Everything that touches the outside world. Tests replace these."""
-    live_check = staticmethod(gql_live)
+    live_check = staticmethod(gql_live)          # (twitch login)
+    yt_live_check = staticmethod(yt_live)        # (youtube channel url)
     start_recorder = staticmethod(Recorder)
     start_chat = staticmethod(start_chat)
     probe = staticmethod(probe_duration)
@@ -325,8 +345,9 @@ class Manager:
         return sum(1 for r in self.rt.values() if r.get("rec") and r["rec"].alive())
 
     def _poll(self, login, st):
+        ch = self.wl.channels.get(login) or {}
         try:
-            info = self.d.live_check(login)
+            info = self.d.yt_live_check(ch["url"]) if ch.get("platform") == "youtube" else self.d.live_check(login)
         except Exception as e:  # noqa: BLE001 - unknown, keep previous state
             st["error"] = str(e)[:120]
             return
@@ -359,9 +380,13 @@ class Manager:
         self.save(s)
         self.event("live", f"{login} is live, recording", login, sid)
 
+    def _page_url(self, login):
+        ch = self.wl.channels.get(login) or {}
+        return ch.get("url") or f"https://www.twitch.tv/{login}"
+
     def _write_meta(self, s, status):
         T.save_json(os.path.join(self.project_dir(s), "meta.json"), {
-            "id": s["project_id"], "source": f"https://www.twitch.tv/{s['login']}", "title": s["title"],
+            "id": s["project_id"], "source": self._page_url(s["login"]), "title": s["title"],
             "thumbnail": "", "uploader": s["login"], "duration": 0, "created": s["created"],
             "mode": "live", "status": status, "clip_count": s["clip_count"],
             "source_slug": self.wl.channels.get(s["login"], {}).get("source_slug", ""), "seconds": 0})
@@ -387,7 +412,8 @@ class Manager:
         if want and not paused and not rt["rec"] and now >= rt["next_try"] \
                 and self._recording_count() < cfg["max_concurrent_recordings"]:
             self._start_recorder(s, rt, now)
-        if want and rt.get("chat") is None:
+        yt = self.wl.channels.get(login, {}).get("platform") == "youtube"
+        if want and rt.get("chat") is None and not yt:  # Twitch IRC only; YouTube clips go without chat peaks
             rt["chat"] = self.d.start_chat(login, os.path.join(self.sdir(sid), "chat.jsonl"))
         if s["state"] == "finishing":
             self._stop_capture(sid)
@@ -401,8 +427,9 @@ class Manager:
         s["t0"] = s["t0"] or now
         pattern = os.path.join(self.sdir(s["id"]), "raw", f"r{s['run']}_%04d.ts")
         ch = self.wl.channels[s["login"]]
+        extra = {"url": ch["url"].rstrip("/") + "/live"} if ch.get("platform") == "youtube" else {}
         try:
-            rt["rec"] = self.d.start_recorder(s["login"], self.wl.settings["quality"], pattern, ch["chunk_s"])
+            rt["rec"] = self.d.start_recorder(s["login"], self.wl.settings["quality"], pattern, ch["chunk_s"], **extra)
         except Exception as e:  # noqa: BLE001
             rt["rec"] = None
             rt["fails"] += 1
@@ -593,7 +620,7 @@ class Manager:
             self._delete_clip_files(pdir, r)
             clips.remove(r)
         nxt = max([self._idx(x) for x in clips] + [0]) + 1
-        link = f"https://www.twitch.tv/{s['login']}"
+        link = self._page_url(s["login"])
         for e in added:
             old = self._idx(e)
             tag = f"{nxt:02d}_"
