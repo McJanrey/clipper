@@ -78,6 +78,12 @@ Rules for each clip:
 - Length between {min_s} and {max_s} seconds.
 - Pick moments with emotion, controversy, a surprising claim, a story, a hot take,
   a useful tip, or a funny line. Skip filler, intros, and rambling.
+- The FIRST spoken words must already be the hook. Never open on filler or a fragment
+  ("oh,", "I'm", "now saying", "I just watched", "so yeah").
+- Streams: skip moments that only work if you saw the stream: reading chat or names in chat,
+  donation / gifted-sub / tip reads, word or puzzle games (Wordle etc.), and in-jokes. A clip
+  must land from the creator's own words and face alone. People-conflict and judgment moments
+  (someone did something dumb, a confrontation, a verdict on a decision) perform best.
 - NEVER pick an ad: sponsor reads, promo codes, or the creator plugging their own product,
   service, merch or app.
 
