@@ -173,6 +173,7 @@ class Harness:
         d.probe = lambda p: 100.0
         d.tail = lambda src, dst, dur, secs: _touch(dst)
         d.concat = lambda a, b, dst: _touch(dst, b"c")
+        d.remux = lambda src, dst: _touch(dst, b"m")
         self.spans = []
         d.span = lambda src, dst, start, dur: self.spans.append((src, start, dur)) or _touch(dst)
         d.free_gb = lambda p: self.free
@@ -254,7 +255,7 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(m.sessions[sid]["state"], "done")
         self.assertNotIn("foo", m.active)
         # 2nd chunk used the previous chunk's tail (overlap), and its clip got renumbered 02_
-        self.assertTrue(h.processed[1]["input"].endswith("proc_r1_0001.ts"))
+        self.assertTrue(h.processed[1]["input"].endswith("proc_r1_0001.mp4"))  # tail+chunk, remuxed to mp4
         meta = json.load(open(os.path.join(pdir, "meta.json")))
         self.assertEqual((meta["status"], meta["clip_count"]), ("done", 2))
         self.assertTrue(os.path.exists(os.path.join(pdir, "02_score80_x.mp4")))

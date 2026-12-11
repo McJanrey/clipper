@@ -189,6 +189,12 @@ def concat_ts(tail, chunk, dst):
     return _ff(["-i", f"concat:{tail}|{chunk}", "-c", "copy", dst])
 
 
+def remux_mp4(src, dst):
+    """Stream-copy a recorded .ts into an indexed .mp4 (seconds, no re-encode). Rendering straight from the .ts
+    froze the first 1-3 s of most clips: the render's input seek lands past the keyframe it needs."""
+    return _ff(["-i", src, "-c", "copy", "-movflags", "+faststart", dst])
+
+
 def cut_span(src, dst, start, dur):
     """Full-quality copy of [start, start+dur] so a live clip can be reframed after its chunk is deleted.
     Re-encoded (not stream-copied) so the span starts exactly at `start`, not at the previous keyframe."""
@@ -221,6 +227,7 @@ class Deps:
     probe = staticmethod(probe_duration)
     tail = staticmethod(extract_tail)
     concat = staticmethod(concat_ts)
+    remux = staticmethod(remux_mp4)
     span = staticmethod(cut_span)
     free_gb = staticmethod(free_gb)
     process = None   # (spec) -> {ok, outdir, clips}; set by the server (uses the GPU lock)
@@ -564,6 +571,10 @@ class Manager:
                 src, proc_epoch = comb, c["epoch"] - tail_dur
                 made.append(comb)
         total = c["dur"] + tail_dur
+        mp4 = os.path.join(raw, f"proc_{os.path.splitext(name)[0]}.mp4")
+        if self.d.remux(src, mp4):  # same time base, so clip times, spans and peaks still line up
+            src = mp4
+            made.append(mp4)
         peaks = T.shift_peaks(T.chat_peaks(T.read_chat(os.path.join(self.sdir(sid), "chat.jsonl")),
                                            proc_epoch, total))
         pk = os.path.join(raw, f"peaks_{name}.json")
