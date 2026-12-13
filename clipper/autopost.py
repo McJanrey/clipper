@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import sources as SRC
 
-DEFAULTS = {"enabled": False, "per_day": 3, "days_ahead": 2, "min_score": 80,
+DEFAULTS = {"enabled": False, "per_day": 3, "days_ahead": 2, "min_score": 80, "creator_tags": {},  # uploader (lower) -> hashtags, for clips with no source profile (Twitch)
             "since": 0, "exclude": []}  # exclude: channel logins never auto-posted (e.g. campaign clips for another account)  # epoch: only projects created after this (keeps old test runs out); set on first enable
 # hours (ET) rotate by day so every slot gets posts. Audience is ~87% US/CA/GB/AU (2026-12-10), so the
 # hours sit in tier-1 peaks: US lunch 11-13, after school/work 15-18 (UK evening), US prime time 19-21.
