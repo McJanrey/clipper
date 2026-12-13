@@ -48,7 +48,7 @@ PIP_PKGS = [
     "uvicorn",
     "pywebview",
 ]
-APP_VERSION = "1.9.0"  # bump on every release so installs re-sync source + deps
+APP_VERSION = "1.9.1"  # bump on every release so installs re-sync source + deps
 STAMP = os.path.join(APPSRC, ".version")
 
 
@@ -102,8 +102,14 @@ def runtime_ready() -> bool:
 # --------------------------------------------------------------------------- #
 # bootstrap (runs in a worker thread; logs via callback)                      #
 # --------------------------------------------------------------------------- #
+SETUP_LOG = os.path.join(APPDATA, "setup.log")
+
+
 def _stream(cmd, log, env=None):
+    """Run cmd, echo output to log + setup.log. Returns (returncode, last output line)."""
     log("$ " + " ".join(str(c) for c in cmd))
+    os.makedirs(APPDATA, exist_ok=True)
+    last = ""
     p = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -113,10 +119,16 @@ def _stream(cmd, log, env=None):
         env=env or os.environ.copy(),
         creationflags=NO_WINDOW,
     )
-    for line in p.stdout:
-        log(line.rstrip())
+    with open(SETUP_LOG, "a", encoding="utf-8") as f:
+        f.write("$ " + " ".join(str(c) for c in cmd) + "\n")
+        for line in p.stdout:
+            line = line.rstrip()
+            f.write(line + "\n")
+            log(line)
+            if line.strip():
+                last = line.strip()
     p.wait()
-    return p.returncode
+    return p.returncode, last
 
 
 def _copy_app_source(log):
@@ -158,12 +170,20 @@ def bootstrap(uv_path, log):
 
     if not os.path.isfile(PYEXE):
         log("creating Python 3.13 runtime via uv...")
-        if _stream([uv_path, "venv", RUNTIME, "--python", "3.13"], log) != 0:
-            raise RuntimeError("uv venv failed")
+        # A half-built runtime from an interrupted first run makes uv refuse
+        # ("A directory already exists"); no python.exe means it is ours and broken.
+        if os.path.isdir(RUNTIME):
+            shutil.rmtree(RUNTIME, ignore_errors=True)
+        rc, last = _stream(
+            [uv_path, "venv", RUNTIME, "--python", "3.13", "--managed-python"], log
+        )
+        if rc != 0:
+            raise RuntimeError(f"uv venv failed: {last} (full log: {SETUP_LOG})")
 
     log("installing whisper + CUDA wheels (big download)...")
-    if _stream([uv_path, "pip", "install", "--python", PYEXE, *PIP_PKGS], log) != 0:
-        raise RuntimeError("pip install failed")
+    rc, last = _stream([uv_path, "pip", "install", "--python", PYEXE, *PIP_PKGS], log)
+    if rc != 0:
+        raise RuntimeError(f"pip install failed: {last} (full log: {SETUP_LOG})")
 
     _ensure_ffmpeg(log)
     with open(STAMP, "w", encoding="utf-8") as f:
@@ -192,7 +212,7 @@ class Splash:
         self.root.title("Clipper")
         self.root.configure(bg="#0a0b0d")
         self.root.resizable(False, False)
-        w, h = 440, 200
+        w, h = 440, 240
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
         self.root.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
@@ -204,7 +224,7 @@ class Splash:
 
         self.status = tk.StringVar(value="Starting…")
         tk.Label(self.root, textvariable=self.status, bg="#0a0b0d", fg="#cdd6e0",
-                 font=("Segoe UI", 10)).pack(pady=(16, 6))
+                 font=("Segoe UI", 10), wraplength=420).pack(pady=(16, 6))
         self.prog = ttk.Progressbar(self.root, mode="indeterminate", length=320)
         self.prog.pack()
         self.prog.start(12)
