@@ -359,13 +359,18 @@ def _quote(said, n=140):
     return f'"{q}"' if len(q) >= 25 else ""
 
 
-def description(uploader, said="", key=""):
+def description(uploader, said="", key="", tags=()):
     """Per-clip description so uploads don't share one template line (MJ 2026-12-12: reach stalled,
     identical text reads as reused content). Picks are stable per clip (seeded by `key`)."""
     who = (uploader or "").strip()
     h = sum(map(ord, key or who or said[:40]))
     credit = _CREDITS[h % len(_CREDITS)].format(who=who) if who else "Full video on the creator's channel."
-    return "\n\n".join(x for x in (_quote(said), credit, _TAGS[(h // 7) % len(_TAGS)]) if x)
+    base = _TAGS[(h // 7) % len(_TAGS)].split()
+    seen, out = set(), []
+    for t in base + ["#" + str(t).lstrip("#") for t in tags or ()]:  # creator profile hashtags last
+        if t.lower() not in seen:
+            seen.add(t.lower()); out.append(t)
+    return "\n\n".join(x for x in (_quote(said), credit, " ".join(out)) if x)
 
 
 def _iso(t):

@@ -1941,7 +1941,7 @@ def _autopost_run():
                 raise YTS.YTError("YouTube is not connected for uploads. Reconnect it on the Sources page.")
         for c, slot in todo:
             when = SRC.from_eastern(slot).replace(tzinfo=timezone.utc)
-            res = YTS.schedule_short(str(JOBS_DIR / c["clip_file"]), c["title"], AP.description(c["uploader"], c.get("said", ""), c["clip_file"]), when)
+            res = YTS.schedule_short(str(JOBS_DIR / c["clip_file"]), c["title"], AP.description(c["uploader"], c.get("said", ""), c["clip_file"], (SRC.get_profile(SOURCES_DIR, c.get("source", "")) or {}).get("hashtags") if c.get("source") else ()), when)
             YTS.record_schedule(str(SOURCES_DIR), c["clip_file"], c["source"], c["title"], res)
             pid, _, fname = c["clip_file"].partition("/")
             DR.queue_scheduled(JOBS_DIR, pid, fname, res["publish_at"])

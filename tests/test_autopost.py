@@ -298,3 +298,9 @@ class DescriptionTest(unittest.TestCase):
 
     def test_no_speech_no_uploader(self):
         self.assertEqual(AP.description("", "", "x"), "Full video on the creator's channel.\n\n" + AP._TAGS[(ord("x") // 7) % len(AP._TAGS)])
+
+    def test_creator_tags_appended_once(self):
+        d = AP.description("Caleb Hammer", "", "p/1.mp4", ["financialaudit", "financial", "audit", "#Shorts"])
+        last = d.split("\n\n")[-1].split()
+        self.assertEqual(last[-3:], ["#financialaudit", "#financial", "#audit"])
+        self.assertEqual(sum(t.lower() == "#shorts" for t in last), 1)
