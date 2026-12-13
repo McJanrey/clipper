@@ -4,7 +4,7 @@
 
 #define MyApp "Clipper"
 #ifndef MyVer
-#define MyVer "1.9.0"
+#define MyVer "1.9.1"
 #endif
 #define MyPublisher "McJanrey"
 #define MyExe "Clipper.exe"
