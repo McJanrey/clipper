@@ -48,7 +48,7 @@ PIP_PKGS = [
     "uvicorn",
     "pywebview",
 ]
-APP_VERSION = "1.9.1"  # bump on every release so installs re-sync source + deps
+APP_VERSION = "1.9.2"  # bump on every release so installs re-sync source + deps
 STAMP = os.path.join(APPSRC, ".version")
 
 
@@ -163,6 +163,41 @@ def _ensure_ffmpeg(log):
     log("ffmpeg: installed")
 
 
+PYTHONS = os.path.join(APPDATA, "python")
+
+
+def _real_python(root):
+    """Newest cpython-3.13.N dir under root that is a real folder (not uv's junction)."""
+    found = []
+    for name in os.listdir(root) if os.path.isdir(root) else []:
+        m = re.fullmatch(r"cpython-3\.13\.(\d+)-windows-x86_64-none", name)
+        path = os.path.join(root, name)
+        exe = os.path.join(path, "python.exe")
+        if m and os.path.isfile(exe) and not os.path.islink(path) and not _is_junction(path):
+            found.append((int(m.group(1)), exe))
+    return max(found)[1] if found else None
+
+
+def _is_junction(path):
+    try:
+        return os.path.isjunction(path)  # 3.12+
+    except AttributeError:
+        return os.path.realpath(path) != os.path.abspath(path)
+
+
+def _install_python(uv_path, log):
+    """uv-managed CPython 3.13 in our own folder; returns the real python.exe path."""
+    env = os.environ.copy()
+    env["UV_PYTHON_INSTALL_DIR"] = PYTHONS
+    rc, last = _stream(
+        [uv_path, "python", "install", "3.13", "--no-bin", "--no-registry"], log, env
+    )
+    exe = _real_python(PYTHONS)
+    if not exe:
+        raise RuntimeError(f"python install failed: {last} (full log: {SETUP_LOG})")
+    return exe
+
+
 def bootstrap(uv_path, log):
     log("=== first-time setup (a few minutes, ~1GB download) ===")
     os.makedirs(APPDATA, exist_ok=True)
@@ -174,11 +209,13 @@ def bootstrap(uv_path, log):
         # ("A directory already exists"); no python.exe means it is ours and broken.
         if os.path.isdir(RUNTIME):
             shutil.rmtree(RUNTIME, ignore_errors=True)
-        rc, last = _stream(
-            [uv_path, "venv", RUNTIME, "--python", "3.13", "--managed-python"], log
-        )
+        base = _install_python(uv_path, log)
+        # venv from the real interpreter path. uv's own `uv venv` goes through its
+        # cpython-3.13-... junction, which Windows Redirection Guard can block
+        # ("untrusted mount point", os error 448) and then the venv can't start.
+        rc, last = _stream([base, "-m", "venv", "--without-pip", RUNTIME], log)
         if rc != 0:
-            raise RuntimeError(f"uv venv failed: {last} (full log: {SETUP_LOG})")
+            raise RuntimeError(f"venv failed: {last} (full log: {SETUP_LOG})")
 
     log("installing whisper + CUDA wheels (big download)...")
     rc, last = _stream([uv_path, "pip", "install", "--python", PYEXE, *PIP_PKGS], log)
