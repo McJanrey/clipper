@@ -345,9 +345,27 @@ def plan(st, now_utc, items, clips, preview=False):
     return (fast + list(zip(rest, slots)))[:budget]
 
 
-def description(uploader):
+_CREDITS = ("Clip from {who}. Full video on their channel.", "From {who}'s channel, go watch the full thing.",
+            "Credit: {who}. The full video is on their channel.", "{who} said it best. Full video on their channel.",
+            "Taken from a {who} video. Catch the whole thing on their channel.")
+_TAGS = ("#Shorts", "#shorts #clips", "#Shorts #podcast", "#shorts #viral", "#Shorts #reaction")
+
+
+def _quote(said, n=140):
+    """First full sentence of what is said in the clip (or the first n chars, cut on a word)."""
+    s = re.sub(r"\s+", " ", said or "").strip()
+    m = re.match(r"(.{25,%d}?[.!?])(\s|$)" % n, s)
+    q = m.group(1) if m else s[:n].rsplit(" ", 1)[0]
+    return f'"{q}"' if len(q) >= 25 else ""
+
+
+def description(uploader, said="", key=""):
+    """Per-clip description so uploads don't share one template line (MJ 2026-12-12: reach stalled,
+    identical text reads as reused content). Picks are stable per clip (seeded by `key`)."""
     who = (uploader or "").strip()
-    return (f"Clip from {who}. Full video on their channel." if who else "Full video on the creator's channel.") + " #Shorts"
+    h = sum(map(ord, key or who or said[:40]))
+    credit = _CREDITS[h % len(_CREDITS)].format(who=who) if who else "Full video on the creator's channel."
+    return "\n\n".join(x for x in (_quote(said), credit, _TAGS[(h // 7) % len(_TAGS)]) if x)
 
 
 def _iso(t):

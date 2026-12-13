@@ -285,3 +285,16 @@ class BoostExploreSeries(unittest.TestCase):
         todo = AP.plan(st, NOW, [], cs)
         self.assertTrue(todo[0][0]["explore"])
         self.assertEqual(todo[1][0]["title"], "A | Financial Audit #Shorts")
+
+
+class DescriptionTest(unittest.TestCase):
+    def test_varied_per_clip_and_stable(self):
+        said = "I make forty thousand a year and I spent six grand on concerts. Is that bad?"
+        a = AP.description("caleb hammer", said, "p1/01.mp4")
+        self.assertEqual(a, AP.description("caleb hammer", said, "p1/01.mp4"))
+        self.assertTrue(a.startswith('"I make forty thousand a year and I spent six grand on concerts."'))
+        self.assertIn("caleb hammer", a)
+        self.assertGreater(len({AP.description("caleb hammer", "", f"p/{i}.mp4") for i in range(20)}), 4)
+
+    def test_no_speech_no_uploader(self):
+        self.assertEqual(AP.description("", "", "x"), "Full video on the creator's channel.\n\n" + AP._TAGS[(ord("x") // 7) % len(AP._TAGS)])
